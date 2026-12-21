@@ -236,10 +236,10 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
 
   return (
     <div className="flex flex-col w-full h-full min-w-0 min-h-0" style={{ background: 'transparent' }}>
-      {/* Sub-toolbar */}
+      {/* Minimal sub-toolbar */}
       <div
-        className="h-9 px-2.5 flex items-center justify-between gap-2 shrink-0 select-none overflow-x-auto"
-        style={{ background: 'var(--raised)', borderBottom: '1px solid var(--border)' }}
+        className="h-8 px-2.5 flex items-center justify-between gap-2 shrink-0 select-none overflow-x-auto"
+        style={{ background: 'transparent', borderBottom: '1px solid var(--glass-border)' }}
       >
         <div className="flex items-center gap-1.5">
           <div className="dodo-segmented">
@@ -260,17 +260,6 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
               </button>
             ))}
           </div>
-          {diff?.branch && (
-            <span
-              className="ml-1.5 inline-flex items-center gap-1 text-[10.5px] font-mono-code px-1.5 py-0.5 rounded"
-              style={{ background: 'var(--bg)', color: 'var(--muted)' }}
-            >
-              <GitBranch size={10} style={{ color: 'var(--accent)' }} />
-              {diff.branch}
-              {diff.ahead ? <span style={{ color: 'var(--success)' }}>↑{diff.ahead}</span> : null}
-              {diff.behind ? <span style={{ color: 'var(--warning)' }}>↓{diff.behind}</span> : null}
-            </span>
-          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">

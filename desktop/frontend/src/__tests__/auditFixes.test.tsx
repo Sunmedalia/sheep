@@ -4,7 +4,7 @@ import { callRPC } from '../api/client'
 import { openExternalURL } from '../api/desktop'
 import { AgentPane } from '../components/panes/AgentPane'
 import { DiffPane } from '../components/panes/DiffPane'
-import { FilesPane } from '../components/panes/FilesPane'
+import { FileViewerWindow } from '../components/chrome/FileViewerWindow'
 import { GroupPane } from '../components/panes/GroupPane'
 import { SettingsPane } from '../components/panes/SettingsPane'
 import { useWorkbenchStore } from '../stores/workbenchStore'
@@ -122,24 +122,23 @@ describe('Audit Fixes Regressions', () => {
     )
   })
 
-  it('FilesPane reloads current file when filesOpenRevision increments', async () => {
+  it('openFileInPane updates FileViewerWindow directly without creating a Files pane', async () => {
     mockCallRPC.mockImplementation(async (_proj, action) => {
-      if (action === 'gui.files.tree') return { root: '/repo', rev: 1, rows: [], allFilesCount: 0 }
       if (action === 'gui.files.read') {
         return { absPath: '/repo/a.ts', relPath: 'a.ts', lines: ['line 1', 'line 2'], lineSpans: [[], []] }
       }
       return { ok: true }
     })
-    render(
-      <FilesPane
-        pane={{ id: 2, ref: 'w1:t1:p2', uid: 'pn_files', workspaceId: 1, tabId: 1, kind: 'files', title: 'Files', active: true }}
-      />,
-    )
+    render(<FileViewerWindow />)
+    await act(async () => {
+      await useWorkbenchStore.getState().openFileInPane('a.ts')
+    })
     await waitFor(() => {
       expect(mockCallRPC.mock.calls.filter((c) => c[1] === 'gui.files.read').length).toBe(1)
     })
-    act(() => {
-      useWorkbenchStore.setState((s) => ({ filesOpenRevision: s.filesOpenRevision + 1 }))
+    expect(mockCallRPC).not.toHaveBeenCalledWith('local', 'mux.open', expect.anything())
+    await act(async () => {
+      await useWorkbenchStore.getState().openFileInPane('a.ts')
     })
     await waitFor(() => {
       expect(mockCallRPC.mock.calls.filter((c) => c[1] === 'gui.files.read').length).toBe(2)
@@ -315,22 +314,19 @@ describe('Audit Fixes Regressions', () => {
     expect(useWorkbenchStore.getState().previewTheme).toBeNull()
   })
 
-  it('FilesPane matches pendingFileJump with leading ./ prefix and clears jump state', async () => {
+  it('FileViewerWindow normalizes leading ./ prefix and selects requested line', async () => {
     mockCallRPC.mockImplementation(async (_proj, action) => {
-      if (action === 'gui.files.tree') return { root: '/repo', rev: 1, rows: [], allFilesCount: 0 }
       if (action === 'gui.files.read') {
         return { absPath: '/repo/src/foo.ts', relPath: 'src/foo.ts', lines: ['a', 'b', 'c'], lineSpans: [[], [], []] }
       }
       return { ok: true }
     })
-    useWorkbenchStore.setState({ pendingFileJump: { path: './src/foo.ts', line: 2 } })
-    render(
-      <FilesPane
-        pane={{ id: 2, ref: 'w1:t1:p2', uid: 'pn_files', workspaceId: 1, tabId: 1, kind: 'files', title: 'Files', active: true }}
-      />,
-    )
+    render(<FileViewerWindow />)
+    await act(async () => {
+      await useWorkbenchStore.getState().openFileInPane('./src/foo.ts', 2)
+    })
     await waitFor(() => {
-      expect(useWorkbenchStore.getState().pendingFileJump).toBeNull()
+      expect(screen.getByText('@src/foo.ts:L2')).toBeInTheDocument()
     })
   })
 

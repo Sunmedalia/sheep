@@ -784,6 +784,17 @@ export const SettingsPane: React.FC = () => {
                             <div className="min-w-0">
                               <div className="text-[12.5px] font-semibold truncate flex items-center gap-1.5">
                                 <span>{t.label}</span>
+                                <span
+                                  className="px-1.5 py-0.2 rounded text-[9px] uppercase font-semibold shrink-0"
+                                  style={{
+                                    background: t.isLight
+                                      ? 'color-mix(in srgb, var(--fg) 8%, var(--raised))'
+                                      : 'color-mix(in srgb, var(--accent) 16%, transparent)',
+                                    color: t.isLight ? 'var(--muted)' : 'var(--accent)',
+                                  }}
+                                >
+                                  {t.isLight ? 'Tinted' : 'Dark'}
+                                </span>
                                 {isActive && <Sparkles size={11} style={{ color: t.accent }} />}
                               </div>
                               <div className="text-[10.5px] truncate mt-0.5" style={{ color: 'var(--muted)' }}>

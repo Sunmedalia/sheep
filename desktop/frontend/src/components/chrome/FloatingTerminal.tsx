@@ -239,7 +239,7 @@ export const FloatingTerminal: React.FC = () => {
 
       {/* Embedded xterm.js terminal */}
       <div className="flex-1 min-h-0 overflow-hidden relative">
-        <TerminalPane pane={syntheticPane} embedded />
+        <TerminalPane pane={syntheticPane} />
       </div>
 
       {/* Bottom-right resize grip */}

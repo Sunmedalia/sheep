@@ -85,28 +85,37 @@ describe('AgentPane Phase 4 power features', () => {
     })
   })
 
-  it('supports slash autocomplete, session resume, and checkpoint rewind', async () => {
+  it('supports slash autocomplete, slash /history resume, slash /rewind, and circular ctx-ring', async () => {
     render(
       <AgentPane
         pane={{ id: 1, ref: 'w1:t1:p1', uid: 'pn_ag1', workspaceId: 1, tabId: 1, kind: 'agent', title: 'Agent', active: true }}
       />,
     )
 
+    // Redundant top toolbar is gone
+    expect(screen.queryByTitle('Session History')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Rewind Checkpoints')).not.toBeInTheDocument()
+
+    // Circular CTX indicator exists
+    expect(screen.getByTestId('ctx-ring')).toBeInTheDocument()
+
     // Slash autocomplete
     const input = screen.getByPlaceholderText(/Ask Sheep/i)
     fireEvent.change(input, { target: { value: '/com' } })
     expect(screen.getByTestId('slash-autocomplete')).toBeInTheDocument()
-    fireEvent.click(screen.getByText('/compact'))
+    fireEvent.click(screen.getByText(/compact/i).closest('button')!)
     expect((input as HTMLTextAreaElement).value).toBe('/compact ')
 
-    // History modal & Resume
-    fireEvent.click(screen.getByTitle('Session History'))
+    // /history opens History overlay & Resume
+    fireEvent.change(input, { target: { value: '/history' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(screen.getByText('Old Auth Session')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Resume' }))
     expect(agentOp).toHaveBeenCalledWith('pn_ag1', 'resume', { value: 'sess_1' })
 
-    // Rewind modal & action
-    fireEvent.click(screen.getByTitle('Rewind Checkpoints'))
+    // /rewind opens Rewind overlay & action
+    fireEvent.change(input, { target: { value: '/rewind' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(screen.getByText('Refactor auth')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Rewind' }))
     await waitFor(() => {

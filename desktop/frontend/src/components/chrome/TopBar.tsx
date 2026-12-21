@@ -8,7 +8,6 @@ import {
   Copy,
   FileDiff,
   FolderOpen,
-  FolderTree,
   GitBranch,
   LayoutGrid,
   Maximize2,
@@ -28,6 +27,7 @@ import {
 import type { DensityMode, GUIThemeDTO } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { isIMEComposing } from '../../utils/ime'
+import { buildNewTabMenuItems } from '../../utils/paneMenus'
 
 const LAYOUT_PRESETS = [
   { id: 'single', label: 'Single Pane' },
@@ -105,7 +105,7 @@ export const TopBar: React.FC = () => {
     switchWorkspace,
     newTab,
     closeTab,
-    closeOtherTabs,
+    moveTab,
     splitPane,
     applyLayoutPreset,
     setTheme,
@@ -143,7 +143,7 @@ export const TopBar: React.FC = () => {
       switchWorkspace: s.switchWorkspace,
       newTab: s.newTab,
       closeTab: s.closeTab,
-      closeOtherTabs: s.closeOtherTabs,
+      moveTab: s.moveTab,
       splitPane: s.splitPane,
       applyLayoutPreset: s.applyLayoutPreset,
       setTheme: s.setTheme,
@@ -168,11 +168,23 @@ export const TopBar: React.FC = () => {
     })),
   )
 
+  const closeOtherTabs = useWorkbenchStore((s) => s.closeOtherTabs)
+  const paneDrag = useWorkbenchStore((s) => s.paneDrag)
   const [openMenu, setOpenMenu] = useState<null | 'projects' | 'layout' | 'theme'>(null)
   const [newProjPath, setNewProjPath] = useState('')
   const [editingTabId, setEditingTabId] = useState<number | null>(null)
   const [tabDraft, setTabDraft] = useState('')
+  const [tabDrag, setTabDrag] = useState<{ tabId: number; title: string; x: number; y: number; dropIndex: number } | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
+  const tabStripRef = useRef<HTMLDivElement>(null)
+  const tabDragCleanupRef = useRef<(() => void) | null>(null)
+  const suppressTabClickRef = useRef(false)
+
+  useEffect(() => {
+    return () => {
+      tabDragCleanupRef.current?.()
+    }
+  }, [])
 
   useEffect(() => {
     if (!openMenu) return
@@ -187,6 +199,8 @@ export const TopBar: React.FC = () => {
   }, [openMenu, setPreviewTheme])
 
   const activeWS = snapshot?.workspaces.find((w) => w.active) || snapshot?.workspaces[0]
+  const activeTab = activeWS?.tabs.find((t) => t.active) || activeWS?.tabs[0]
+  const canBreakToNewTab = (activeTab?.panes.filter((p) => !p.hidden).length || 0) > 1
   const activeProj = projects.find((p) => p.id === activeProjectId)
   const localPerms = snapshot?.permissions.length || 0
   const otherProjPerms = projects
@@ -196,6 +210,18 @@ export const TopBar: React.FC = () => {
 
   const contrastThemes = themes.filter((t) => t.category === 'contrast')
   const monoThemes = themes.filter((t) => t.category !== 'contrast')
+
+  const openNewTabDropdown = (x: number, y: number) => {
+    openContextMenu(
+      x,
+      y,
+      buildNewTabMenuItems({
+        launchTools: snapshot?.launchTools || [],
+        newTab,
+        togglePaneKind,
+      }),
+    )
+  }
 
   const handleOpenProject = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -214,7 +240,7 @@ export const TopBar: React.FC = () => {
         height: 'var(--topbar-h)',
         paddingLeft: isDesktop && desktopPlatform === 'darwin' ? '92px' : '10px',
       }}
-      className="dodo-topbar dodo-drag-region flex items-center justify-between gap-2 pr-2.5 shrink-0 select-none relative z-30"
+      className={`dodo-topbar ${paneDrag !== null || tabDrag !== null ? 'dodo-no-drag' : 'dodo-drag-region'} flex items-center justify-between gap-2 pr-2.5 shrink-0 select-none relative z-30`}
     >
       {/* Left: Sidebar toggle + Project switcher + Workspace tabs */}
       <div className="dodo-no-drag flex items-center gap-1.5 min-w-0 flex-1 h-full">
@@ -347,13 +373,89 @@ export const TopBar: React.FC = () => {
           )}
         </div>
 
-        {/* Workspace Tab strip */}
+        {/* Workspace Tab strip (supports Pointer Events drag reorder & pane cross-tab drop) */}
         {activeWS && (
-          <div className="flex items-center gap-1 min-w-0 overflow-x-auto pl-1">
-            {activeWS.tabs.map((tab) => (
+          <div
+            ref={tabStripRef}
+            data-tab-bar-drop="true"
+            className="flex items-center gap-1 min-w-0 flex-1 h-full overflow-x-auto pl-1 relative"
+          >
+            {activeWS.tabs.map((tab, tabIdx) => {
+              const isPaneDropHover = paneDrag !== null && paneDrag.targetTabId === tab.id
+              const showInsertBefore = tabDrag !== null && tabDrag.dropIndex === tabIdx && tabDrag.tabId !== tab.id
+              const showInsertAfter =
+                tabDrag !== null &&
+                tabIdx === activeWS.tabs.length - 1 &&
+                tabDrag.dropIndex === activeWS.tabs.length &&
+                tabDrag.tabId !== tab.id
+              return (
               <div
                 key={tab.id}
-                onClick={() => void switchWorkspace(activeWS.id, tab.id)}
+                data-tab-drop-id={tab.id}
+                data-tab-drop-label={tab.title}
+                onPointerDown={(e) => {
+                  if (e.button !== 0 || editingTabId === tab.id) return
+                  if ((e.target as HTMLElement).closest('button, input')) return
+                  tabDragCleanupRef.current?.()
+                  const sx = e.clientX
+                  const sy = e.clientY
+                  let active = false
+                  let dropIndex = tabIdx
+                  const prevSelect = document.body.style.userSelect
+
+                  const calcDropIdx = (cx: number): number => {
+                    const strip = tabStripRef.current
+                    if (!strip) return tabIdx
+                    const nodes = Array.from(strip.querySelectorAll('[data-tab-drop-id]')) as HTMLElement[]
+                    for (let i = 0; i < nodes.length; i++) {
+                      const r = nodes[i].getBoundingClientRect()
+                      if (cx < r.left + r.width / 2) return i
+                    }
+                    return nodes.length
+                  }
+
+                  const onMove = (mv: PointerEvent) => {
+                    if (!active && Math.hypot(mv.clientX - sx, mv.clientY - sy) < 5) return
+                    if (!active) {
+                      active = true
+                      suppressTabClickRef.current = true
+                      document.body.style.userSelect = 'none'
+                    }
+                    dropIndex = calcDropIdx(mv.clientX)
+                    setTabDrag({ tabId: tab.id, title: tab.title, x: mv.clientX, y: mv.clientY, dropIndex })
+                  }
+                  const cleanup = () => {
+                    document.body.style.userSelect = prevSelect
+                    window.removeEventListener('pointermove', onMove)
+                    window.removeEventListener('pointerup', onUp)
+                    window.removeEventListener('pointercancel', onCancel)
+                    if (tabDragCleanupRef.current === cleanup) tabDragCleanupRef.current = null
+                  }
+                  const onCancel = () => {
+                    cleanup()
+                    if (active) setTabDrag(null)
+                    window.setTimeout(() => { suppressTabClickRef.current = false }, 0)
+                  }
+                  const onUp = () => {
+                    cleanup()
+                    if (active) {
+                      setTabDrag(null)
+                      const target = dropIndex > tabIdx ? dropIndex - 1 : dropIndex
+                      if (target !== tabIdx) {
+                        void moveTab(activeWS.id, tab.id, Math.max(0, Math.min(activeWS.tabs.length - 1, target)))
+                      }
+                    }
+                    window.setTimeout(() => { suppressTabClickRef.current = false }, 0)
+                  }
+                  tabDragCleanupRef.current = cleanup
+                  window.addEventListener('pointermove', onMove)
+                  window.addEventListener('pointerup', onUp)
+                  window.addEventListener('pointercancel', onCancel)
+                }}
+                onClick={() => {
+                  if (suppressTabClickRef.current) return
+                  void switchWorkspace(activeWS.id, tab.id)
+                }}
                 onAuxClick={(e) => {
                   if (e.button === 1 && activeWS.tabs.length > 1) {
                     e.preventDefault()
@@ -398,23 +500,46 @@ export const TopBar: React.FC = () => {
                 }}
                 className="group relative h-7 px-2.5 flex items-center gap-1.5 rounded-[7px] text-[var(--ui-fs-sm)] cursor-pointer shrink-0 transition-colors"
                 style={{
-                  background: tab.active ? 'var(--topbar-active)' : 'transparent',
-                  color: tab.active ? 'var(--topbar-fg)' : 'var(--topbar-muted)',
-                  border: tab.active ? '1px solid var(--topbar-border)' : '1px solid transparent',
+                  background: isPaneDropHover
+                    ? 'color-mix(in srgb, var(--sidebar-accent) 28%, var(--topbar-active))'
+                    : tab.active
+                      ? 'var(--topbar-active)'
+                      : 'transparent',
+                  color: tab.active || isPaneDropHover ? 'var(--topbar-fg)' : 'var(--topbar-muted)',
+                  border: isPaneDropHover
+                    ? '1px solid var(--sidebar-accent)'
+                    : tab.active
+                      ? '1px solid var(--topbar-border)'
+                      : '1px solid transparent',
+                  opacity: tabDrag?.tabId === tab.id ? 0.45 : 1,
                 }}
-                title="Middle-click to close · Right-click for tab menu"
+                title="Drag to reorder · Middle-click to close · Right-click for tab menu"
               >
-                {tab.active && (
+                {showInsertBefore && (
                   <span
-                    className="absolute left-2 right-2 bottom-0 h-[2px] rounded-t-full"
-                    style={{ background: 'var(--sidebar-accent)' }}
+                    className="pointer-events-none absolute -left-[3px] top-1 bottom-1 w-[2px] rounded-full"
+                    style={{ background: 'var(--sidebar-accent)', boxShadow: '0 0 6px var(--sidebar-accent)' }}
+                  />
+                )}
+                {showInsertAfter && (
+                  <span
+                    className="pointer-events-none absolute -right-[3px] top-1 bottom-1 w-[2px] rounded-full"
+                    style={{ background: 'var(--sidebar-accent)', boxShadow: '0 0 6px var(--sidebar-accent)' }}
                   />
                 )}
                 {tab.permCount ? (
-                  <span className="w-1.5 h-1.5 rounded-full dodo-pulse" style={{ background: 'var(--warning)' }} />
+                  <span className="w-1.5 h-1.5 rounded-full dodo-pulse shrink-0" style={{ background: 'var(--warning)' }} />
                 ) : tab.runningCount ? (
-                  <span className="w-1.5 h-1.5 rounded-full dodo-pulse" style={{ background: 'var(--success)' }} />
-                ) : null}
+                  <span className="w-1.5 h-1.5 rounded-full dodo-pulse shrink-0" style={{ background: 'var(--success)' }} />
+                ) : tab.panes?.[0]?.kind === 'terminal' ? (
+                  <Terminal size={11} className="shrink-0 opacity-75" style={{ color: tab.active ? 'var(--success)' : 'var(--topbar-muted)' }} />
+                ) : tab.panes?.[0]?.kind === 'diff' ? (
+                  <FileDiff size={11} className="shrink-0 opacity-75" style={{ color: 'var(--accent-2)' }} />
+                ) : tab.panes?.[0]?.kind === 'group' ? (
+                  <Users size={11} className="shrink-0 opacity-75" style={{ color: 'var(--sidebar-accent)' }} />
+                ) : (
+                  <Sparkles size={11} className="shrink-0 opacity-75" style={{ color: tab.active ? 'var(--sidebar-accent)' : 'var(--topbar-muted)' }} />
+                )}
                 {editingTabId === tab.id ? (
                   <input
                     autoFocus
@@ -447,7 +572,7 @@ export const TopBar: React.FC = () => {
                     }}
                     className="max-w-[140px] truncate font-medium"
                   >
-                    {tab.index} {tab.title}
+                    {tab.title}
                   </span>
                 )}
                 {activeWS.tabs.length > 1 && (
@@ -464,28 +589,56 @@ export const TopBar: React.FC = () => {
                   </button>
                 )}
               </div>
-            ))}
+              )
+            })}
             <button
               type="button"
-              onClick={() => void newTab('agent')}
+              data-tab-new-drop="true"
+              aria-label="New Tab"
+              onClick={(e) => {
+                e.stopPropagation()
+                const rect = e.currentTarget.getBoundingClientRect()
+                openNewTabDropdown(rect.left, rect.bottom + 6)
+              }}
               onContextMenu={(e) => {
                 e.preventDefault()
                 e.stopPropagation()
-                openContextMenu(e.clientX, e.clientY, [
-                  { type: 'header', label: 'New Tab' },
-                  { id: 'nt-agent', label: 'Agent Tab', icon: <Sparkles size={13} />, onSelect: () => void newTab('agent') },
-                  { id: 'nt-term', label: 'Terminal Tab', icon: <Terminal size={13} />, onSelect: () => void newTab('terminal') },
-                  { id: 'nt-diff', label: 'Diff Review', icon: <FileDiff size={13} />, onSelect: () => void togglePaneKind('diff') },
-                  { id: 'nt-files', label: 'Files Explorer', icon: <FolderTree size={13} />, onSelect: () => void togglePaneKind('files') },
-                  { id: 'nt-group', label: 'Group Room', icon: <Users size={13} />, onSelect: () => void togglePaneKind('group') },
-                ])
+                openNewTabDropdown(e.clientX, e.clientY)
               }}
-              title="New Agent Tab (Right-click for type)"
-              className="h-7 w-7 flex items-center justify-center rounded-[7px] hover:bg-[var(--topbar-active)] shrink-0"
-              style={{ color: 'var(--topbar-muted)' }}
+              title="New Tab (click for menu · drop a pane here to break into new tab)"
+              className="h-7 px-1.5 flex items-center justify-center gap-0.5 rounded-[7px] hover:bg-[var(--topbar-active)] shrink-0 transition-colors cursor-pointer"
+              style={{
+                color: paneDrag?.targetNewTab ? 'var(--topbar-fg)' : 'var(--topbar-muted)',
+                background: paneDrag?.targetNewTab ? 'color-mix(in srgb, var(--sidebar-accent) 32%, var(--topbar-active))' : undefined,
+                border: paneDrag?.targetNewTab ? '1px solid var(--sidebar-accent)' : '1px solid transparent',
+              }}
             >
               <Plus size={14} />
+              <ChevronDown size={10} className="opacity-70" />
             </button>
+            {paneDrag && canBreakToNewTab && (
+              <div
+                data-tab-new-drop="true"
+                className="h-7 px-2.5 flex items-center gap-1 rounded-[7px] text-[10.5px] font-medium shrink-0 transition-colors border border-dashed"
+                style={{
+                  color: paneDrag.targetNewTab ? 'var(--topbar-fg)' : 'var(--topbar-muted)',
+                  background: paneDrag.targetNewTab
+                    ? 'color-mix(in srgb, var(--sidebar-accent) 28%, var(--topbar-active))'
+                    : 'color-mix(in srgb, var(--topbar-active) 35%, transparent)',
+                  borderColor: paneDrag.targetNewTab ? 'var(--sidebar-accent)' : 'var(--topbar-border)',
+                }}
+              >
+                <span>Drop here → New Tab</span>
+              </div>
+            )}
+            {tabDrag && (
+              <div
+                className="dodo-glass-sheet pointer-events-none fixed z-[95] px-2.5 h-7 flex items-center text-[11.5px] font-medium"
+                style={{ left: tabDrag.x + 10, top: tabDrag.y + 10, borderRadius: 7 }}
+              >
+                {tabDrag.title}
+              </div>
+            )}
           </div>
         )}
       </div>

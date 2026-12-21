@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   ArrowUpRight,
@@ -26,6 +26,7 @@ import { revealInFinder } from '../../api/desktop'
 import type { GUIPaneInfo } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { isIMEComposing } from '../../utils/ime'
+import { buildSplitMenuItems } from '../../utils/paneMenus'
 import type { ContextMenuItem } from '../shared/ContextMenu'
 
 export type DockZone = 'left' | 'right' | 'top' | 'bottom' | 'swap'
@@ -34,11 +35,8 @@ export interface PaneFrameProps {
   pane: GUIPaneInfo
   focused: boolean
   zoomed: boolean
+  isSinglePane?: boolean
   onFocus: () => void
-  onDragStartPane: (uid: string) => void
-  onDragEndPane: () => void
-  isDragTarget: boolean
-  onDockDrop: (zone: DockZone) => void
   children: React.ReactNode
 }
 
@@ -59,11 +57,8 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
   pane,
   focused,
   zoomed,
+  isSinglePane = false,
   onFocus,
-  onDragStartPane,
-  onDragEndPane,
-  isDragTarget,
-  onDockDrop,
   children,
 }) => {
   const {
@@ -74,6 +69,10 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
     breakPane,
     respawnPane,
     renamePane,
+    dockPane,
+    movePaneToTab,
+    setPaneDrag,
+    clearPaneDrag,
     openContextMenu,
     requestConfirm,
     isDesktop,
@@ -87,25 +86,163 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
       breakPane: s.breakPane,
       respawnPane: s.respawnPane,
       renamePane: s.renamePane,
+      dockPane: s.dockPane,
+      movePaneToTab: s.movePaneToTab,
+      setPaneDrag: s.setPaneDrag,
+      clearPaneDrag: s.clearPaneDrag,
       openContextMenu: s.openContextMenu,
       requestConfirm: s.requestConfirm,
       isDesktop: s.isDesktop,
       toast: s.toast,
     })),
   )
-  const [hoverZone, setHoverZone] = useState<DockZone | null>(null)
+  const paneDrag = useWorkbenchStore((s) => s.paneDrag)
+  const launchTools = useWorkbenchStore((s) => s.snapshot?.launchTools)
+  const { activeTabId, canBreakToNewTab } = useWorkbenchStore(
+    useShallow((s) => {
+      const ws = s.snapshot?.workspaces.find((w) => w.id === pane.workspaceId) || s.snapshot?.workspaces.find((w) => w.active)
+      const tab = ws?.tabs.find((t) => t.id === pane.tabId) || ws?.tabs.find((t) => t.active) || ws?.tabs[0]
+      const visibleCount = tab ? tab.panes.filter((p) => !p.hidden).length : 0
+      return {
+        activeTabId: tab?.id || 0,
+        canBreakToNewTab: visibleCount > 1,
+      }
+    }),
+  )
+  const effectiveTabId = pane.tabId || activeTabId
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState(pane.title)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+  const suppressClickRef = useRef(false)
 
-  const calcZone = (e: React.DragEvent<HTMLElement>): DockZone => {
-    const rect = e.currentTarget.getBoundingClientRect()
-    const rx = (e.clientX - rect.left) / Math.max(1, rect.width)
-    const ry = (e.clientY - rect.top) / Math.max(1, rect.height)
-    if (rx < 0.22) return 'left'
-    if (rx > 0.78) return 'right'
-    if (ry < 0.22) return 'top'
-    if (ry > 0.78) return 'bottom'
-    return 'swap'
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.()
+    }
+  }, [])
+
+  const isSourceDragging = paneDrag?.uid === pane.uid
+  const hoverZone = paneDrag && paneDrag.targetPaneUid === pane.uid ? paneDrag.targetZone : null
+
+  const computeDropTarget = (x: number, y: number) => {
+    // 1. Check TopBar existing Tab targets (cross-tab move)
+    const tabEls = Array.from(document.querySelectorAll('[data-tab-drop-id]')) as HTMLElement[]
+    for (const el of tabEls) {
+      const r = el.getBoundingClientRect()
+      if (x >= r.left && x <= r.right && y >= r.top - 6 && y <= r.bottom + 6) {
+        const tid = Number(el.dataset.tabDropId)
+        if (Number.isFinite(tid) && tid > 0 && tid !== effectiveTabId) {
+          return {
+            targetPaneUid: null,
+            targetZone: null as DockZone | null,
+            targetTabId: tid,
+            targetTabLabel: el.dataset.tabDropLabel || `Tab ${tid}`,
+            targetNewTab: false,
+          }
+        }
+      }
+    }
+    // 2. Check TopBar "+" / new-tab pill or entire empty tab bar strip (break pane to new tab)
+    if (canBreakToNewTab) {
+      const newTabEls = Array.from(document.querySelectorAll('[data-tab-new-drop="true"]')) as HTMLElement[]
+      for (const el of newTabEls) {
+        const r = el.getBoundingClientRect()
+        if (x >= r.left - 6 && x <= r.right + 16 && y >= r.top - 6 && y <= r.bottom + 6) {
+          return { targetPaneUid: null, targetZone: null as DockZone | null, targetTabId: null, targetTabLabel: null, targetNewTab: true }
+        }
+      }
+      const tabBarEl = document.querySelector('[data-tab-bar-drop="true"]') as HTMLElement | null
+      if (tabBarEl) {
+        const r = tabBarEl.getBoundingClientRect()
+        if (x >= r.left && x <= r.right && y >= r.top - 4 && y <= r.bottom + 6) {
+          return { targetPaneUid: null, targetZone: null as DockZone | null, targetTabId: null, targetTabLabel: null, targetNewTab: true }
+        }
+      }
+    }
+    // 3. Check sibling Pane targets (dock / swap)
+    const paneEls = Array.from(document.querySelectorAll('[data-pane-uid]')) as HTMLElement[]
+    for (const el of paneEls) {
+      const uid = el.dataset.paneUid
+      if (!uid || uid === pane.uid) continue
+      const r = el.getBoundingClientRect()
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+        const rx = (x - r.left) / Math.max(1, r.width)
+        const ry = (y - r.top) / Math.max(1, r.height)
+        let zone: DockZone = 'swap'
+        if (rx < 0.22) zone = 'left'
+        else if (rx > 0.78) zone = 'right'
+        else if (ry < 0.22) zone = 'top'
+        else if (ry > 0.78) zone = 'bottom'
+        return { targetPaneUid: uid, targetZone: zone, targetTabId: null, targetTabLabel: null, targetNewTab: false }
+      }
+    }
+    return { targetPaneUid: null, targetZone: null as DockZone | null, targetTabId: null, targetTabLabel: null, targetNewTab: false }
+  }
+
+  const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (editingTitle || e.button !== 0) return
+    if ((e.target as HTMLElement).closest('button, input, [data-no-drag="true"]')) return
+    dragCleanupRef.current?.()
+    const startX = e.clientX
+    const startY = e.clientY
+    let active = false
+    const prevSelect = document.body.style.userSelect
+    let lastTarget = { targetPaneUid: null as string | null, targetZone: null as DockZone | null, targetTabId: null as number | null, targetTabLabel: null as string | null, targetNewTab: false }
+
+    const onMove = (mv: PointerEvent) => {
+      const dist = Math.hypot(mv.clientX - startX, mv.clientY - startY)
+      if (!active && dist < 6) return
+      if (!active) {
+        active = true
+        suppressClickRef.current = true
+        document.body.style.userSelect = 'none'
+      }
+      lastTarget = computeDropTarget(mv.clientX, mv.clientY)
+      setPaneDrag({
+        uid: pane.uid,
+        title: pane.title,
+        kind: pane.kind,
+        workspaceId: pane.workspaceId,
+        tabId: effectiveTabId,
+        x: mv.clientX,
+        y: mv.clientY,
+        ...lastTarget,
+      })
+    }
+
+    const cleanup = () => {
+      document.body.style.userSelect = prevSelect
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null
+    }
+
+    const onCancel = () => {
+      cleanup()
+      if (active) clearPaneDrag()
+      window.setTimeout(() => { suppressClickRef.current = false }, 0)
+    }
+
+    const onUp = () => {
+      cleanup()
+      if (active) {
+        clearPaneDrag()
+        if (lastTarget.targetNewTab && canBreakToNewTab) {
+          void breakPane(pane.uid)
+        } else if (lastTarget.targetTabId !== null) {
+          void movePaneToTab(pane.workspaceId, pane.uid, lastTarget.targetTabId)
+        } else if (lastTarget.targetPaneUid && lastTarget.targetZone) {
+          void dockPane(pane.workspaceId, effectiveTabId, pane.uid, lastTarget.targetPaneUid, lastTarget.targetZone)
+        }
+      }
+      window.setTimeout(() => { suppressClickRef.current = false }, 0)
+    }
+
+    dragCleanupRef.current = cleanup
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
   }
 
   const stateColor =
@@ -131,12 +268,19 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
   }
 
   const buildPaneMenu = (): ContextMenuItem[] => {
+    const tools = launchTools || []
     const items: ContextMenuItem[] = [
       { type: 'header', label: `${pane.title} · ${pane.kind}` },
-      { id: 'pm-sr-term', label: 'Split Right (Terminal)', icon: <Columns2 size={13} />, onSelect: () => void splitPane('horizontal', 'terminal', { target: pane.uid }) },
       { id: 'pm-sr-agent', label: 'Split Right (Agent)', icon: <Sparkles size={13} />, onSelect: () => void splitPane('horizontal', 'agent', { target: pane.uid }) },
-      { id: 'pm-sd-term', label: 'Split Down (Terminal)', icon: <Rows2 size={13} />, onSelect: () => void splitPane('vertical', 'terminal', { target: pane.uid }) },
+      { id: 'pm-sr-term', label: 'Split Right (Terminal)', icon: <Columns2 size={13} />, onSelect: () => void splitPane('horizontal', 'terminal', { target: pane.uid }) },
       { id: 'pm-sd-agent', label: 'Split Down (Agent)', icon: <Sparkles size={13} />, onSelect: () => void splitPane('vertical', 'agent', { target: pane.uid }) },
+      { id: 'pm-sd-term', label: 'Split Down (Terminal)', icon: <Rows2 size={13} />, onSelect: () => void splitPane('vertical', 'terminal', { target: pane.uid }) },
+      ...tools.slice(0, 3).map((tool) => ({
+        id: `pm-sr-tool-${tool.id}`,
+        label: `Split Right (${tool.label})`,
+        icon: <Terminal size={13} />,
+        onSelect: () => void splitPane('horizontal', 'terminal', { target: pane.uid, agent: tool.id }),
+      })),
       { type: 'separator' },
       {
         id: 'pm-rename',
@@ -201,36 +345,20 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
   return (
     <section
       data-testid={`pane-${pane.kind}`}
+      data-pane-uid={pane.uid}
       onMouseDown={onFocus}
-      onDragOver={(e) => {
-        if (!isDragTarget) return
-        e.preventDefault()
-        setHoverZone(calcZone(e))
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget as Node)) return
-        setHoverZone(null)
-      }}
-      onDrop={(e) => {
-        if (!isDragTarget) return
-        e.preventDefault()
-        const zone = calcZone(e)
-        setHoverZone(null)
-        onDockDrop(zone)
-      }}
       className={`group/pane relative flex flex-col w-full h-full min-w-0 min-h-0 overflow-hidden dodo-glass-pane ${focused ? 'dodo-glass-pane-focused' : ''}`}
+      style={isSourceDragging ? { opacity: 0.55 } : undefined}
     >
-      {/* Pane Header (draggable to dock/swap · dblclick zooms · middle-click closes · right-click opens menu) */}
+      {/* Pane Header (Pointer Events drag to dock/swap/tab · dblclick zooms · middle-click closes · right-click menu) */}
       <div
-        draggable={!zoomed}
-        onDragStart={(e) => {
-          e.dataTransfer.setData('text/plain', pane.uid)
-          e.dataTransfer.effectAllowed = 'move'
-          onDragStartPane(pane.uid)
-        }}
-        onDragEnd={() => {
-          setHoverZone(null)
-          onDragEndPane()
+        data-testid={`pane-header-${pane.uid}`}
+        onPointerDown={handleHeaderPointerDown}
+        onClick={(e) => {
+          if (suppressClickRef.current) {
+            e.preventDefault()
+            e.stopPropagation()
+          }
         }}
         onDoubleClick={(e) => {
           if ((e.target as HTMLElement).closest('button, input, [data-no-zoom="true"]')) return
@@ -248,7 +376,7 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
           openContextMenu(e.clientX, e.clientY, buildPaneMenu())
         }}
         style={{ height: 'var(--pane-header-h)' }}
-        className="dodo-glass-pane-header flex items-center justify-between gap-2 px-3 shrink-0 select-none cursor-grab active:cursor-grabbing"
+        className="dodo-glass-pane-header flex items-center justify-between gap-2 px-2.5 shrink-0 select-none cursor-grab active:cursor-grabbing"
         title="Drag to dock · Double-click to zoom · Middle-click to close · Right-click for menu"
       >
         <div className="flex items-center gap-1.5 min-w-0">
@@ -316,17 +444,30 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
           )}
         </div>
 
-        {/* Decluttered 5-button header action bar */}
+        {/* Quiet ghost header action bar */}
         <div
           className={`flex items-center gap-0.5 shrink-0 transition-opacity duration-150 ${
-            focused ? 'opacity-90' : 'opacity-40 group-hover/pane:opacity-95'
+            focused ? 'opacity-35 group-hover/pane:opacity-100' : 'opacity-0 group-hover/pane:opacity-85'
           }`}
         >
           <button
             type="button"
             title="Split Right"
-            onClick={(e) => { e.stopPropagation(); void splitPane('horizontal', 'terminal', { target: pane.uid }) }}
-            className="h-6 w-6 flex items-center justify-center rounded-[6px] hover:bg-[var(--selection)]"
+            onClick={(e) => {
+              e.stopPropagation()
+              const rect = e.currentTarget.getBoundingClientRect()
+              openContextMenu(
+                rect.left,
+                rect.bottom + 4,
+                buildSplitMenuItems({
+                  axis: 'horizontal',
+                  targetUid: pane.uid,
+                  launchTools: launchTools || [],
+                  splitPane,
+                }),
+              )
+            }}
+            className="h-5 w-5 flex items-center justify-center rounded-[5px] hover:bg-[var(--selection)] cursor-pointer"
             style={{ color: 'var(--muted)' }}
           >
             <Columns2 size={12} />
@@ -334,21 +475,36 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
           <button
             type="button"
             title="Split Down"
-            onClick={(e) => { e.stopPropagation(); void splitPane('vertical', 'terminal', { target: pane.uid }) }}
-            className="h-6 w-6 flex items-center justify-center rounded-[6px] hover:bg-[var(--selection)]"
+            onClick={(e) => {
+              e.stopPropagation()
+              const rect = e.currentTarget.getBoundingClientRect()
+              openContextMenu(
+                rect.left,
+                rect.bottom + 4,
+                buildSplitMenuItems({
+                  axis: 'vertical',
+                  targetUid: pane.uid,
+                  launchTools: launchTools || [],
+                  splitPane,
+                }),
+              )
+            }}
+            className="h-5 w-5 flex items-center justify-center rounded-[5px] hover:bg-[var(--selection)] cursor-pointer"
             style={{ color: 'var(--muted)' }}
           >
             <Rows2 size={12} />
           </button>
-          <button
-            type="button"
-            title={zoomed ? 'Unzoom (Alt+Z)' : 'Zoom (Alt+Z)'}
-            onClick={(e) => { e.stopPropagation(); void zoomPane(pane.uid) }}
-            className="h-6 w-6 flex items-center justify-center rounded-[6px] hover:bg-[var(--selection)]"
-            style={{ color: zoomed ? 'var(--accent)' : 'var(--muted)' }}
-          >
-            {zoomed ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-          </button>
+          {!isSinglePane && (
+            <button
+              type="button"
+              title={zoomed ? 'Unzoom (Alt+Z)' : 'Zoom (Alt+Z)'}
+              onClick={(e) => { e.stopPropagation(); void zoomPane(pane.uid) }}
+              className="h-5 w-5 flex items-center justify-center rounded-[5px] hover:bg-[var(--selection)]"
+              style={{ color: zoomed ? 'var(--accent)' : 'var(--muted)' }}
+            >
+              {zoomed ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+            </button>
+          )}
           <button
             type="button"
             title="More Pane Actions"
@@ -357,10 +513,10 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
               const rect = e.currentTarget.getBoundingClientRect()
               openContextMenu(rect.left, rect.bottom + 4, buildPaneMenu())
             }}
-            className="h-6 w-6 flex items-center justify-center rounded-[6px] hover:bg-[var(--selection)]"
+            className="h-5 w-5 flex items-center justify-center rounded-[5px] hover:bg-[var(--selection)]"
             style={{ color: 'var(--muted)' }}
           >
-            <MoreHorizontal size={13} />
+            <MoreHorizontal size={12} />
           </button>
           <button
             type="button"
@@ -369,7 +525,7 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
               e.stopPropagation()
               void confirmAndClose()
             }}
-            className="h-6 w-6 flex items-center justify-center rounded-[6px] hover:bg-[color-mix(in_srgb,var(--danger)_14%,transparent)] hover:text-[var(--danger)]"
+            className="h-5 w-5 flex items-center justify-center rounded-[5px] hover:bg-[color-mix(in_srgb,var(--danger)_14%,transparent)] hover:text-[var(--danger)]"
             style={{ color: 'var(--muted)' }}
           >
             <X size={12} />
@@ -383,7 +539,7 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
       </div>
 
       {/* 5-zone frosted glass drag dock preview overlay */}
-      {isDragTarget && hoverZone && (
+      {hoverZone && (
         <div
           className="pointer-events-none absolute z-30 rounded-[10px] border-2 transition-all duration-150"
           style={{

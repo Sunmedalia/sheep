@@ -245,10 +245,10 @@ export const InboxPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
 
   return (
     <div className="w-full h-full flex flex-col min-h-0" style={{ background: 'transparent', color: 'var(--fg)' }} data-testid="pane-inbox-body">
-      {/* Toolbar */}
+      {/* Minimal toolbar */}
       <div
-        className="px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0"
-        style={{ background: 'var(--raised)', borderBottom: '1px solid var(--border)' }}
+        className="min-h-8 px-2.5 py-1 flex flex-wrap items-center justify-between gap-2 shrink-0"
+        style={{ background: 'transparent', borderBottom: '1px solid var(--glass-border)' }}
       >
         <div className="dodo-segmented">
           {(['unread', 'all', 'hooks', 'permissions'] as InboxFilter[]).map((f) => {

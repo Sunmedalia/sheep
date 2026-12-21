@@ -111,25 +111,33 @@ func TestStartupFirstByteNotLostAndBoundedBackpressureDrain(t *testing.T) {
 		t.Fatal("expected live terminal session")
 	}
 
-	// Wait until the first packet is buffered or already signaled.
+	// In GUI-only mode the background drain worker consumes output continuously
+	// in bounded TermDrainBudgetBytes slices, so the first packet may already be
+	// drained into VT before this check runs. Poll until it appears, draining
+	// any still-pending bytes inline with the same bounded budget.
 	deadline := time.Now().Add(2 * time.Second)
+	firstSeen := false
+	var lastText string
 	for time.Now().Before(deadline) {
+		tab.VTMu.Lock()
 		if tab.Session.HasPendingOutput() {
+			n, _ := tab.DrainOutputLocked(TermDrainBudgetBytes)
+			if n > TermDrainBudgetBytes {
+				tab.VTMu.Unlock()
+				t.Fatalf("drain exceeded budget: got %d > %d", n, TermDrainBudgetBytes)
+			}
+		}
+		cap1 := tab.Session.CaptureScreen(terminal.CaptureOptions{})
+		tab.VTMu.Unlock()
+		lastText = cap1.Text
+		if strings.Contains(cap1.Text, "HELLO_FIRST_PACKET_12345") {
+			firstSeen = true
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if !tab.Session.HasPendingOutput() {
-		t.Fatal("expected first packet buffered in Session pending output queue")
-	}
-
-	// Drain inline like drawTerminalPane does and verify zero bytes were dropped.
-	tab.VTMu.Lock()
-	n, _ := tab.DrainOutputLocked(TermDrainBudgetBytes)
-	cap1 := tab.Session.CaptureScreen(terminal.CaptureOptions{})
-	tab.VTMu.Unlock()
-	if n == 0 || !strings.Contains(cap1.Text, "HELLO_FIRST_PACKET_12345") {
-		t.Fatalf("first packet lost: drained=%d text=%q", n, cap1.Text)
+	if !firstSeen {
+		t.Fatalf("first packet lost: text=%q", lastText)
 	}
 
 	// Saturate beyond the 512 KiB backpressure limit (~650 KiB) in a background writer
@@ -146,38 +154,56 @@ func TestStartupFirstByteNotLostAndBoundedBackpressureDrain(t *testing.T) {
 		writeDone <- err
 	}()
 
+	writeTimer := time.NewTimer(10 * time.Second)
+	defer writeTimer.Stop()
+	writerFinished := false
 	totalDrained := 0
-	drainDeadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(drainDeadline) {
+	for !writerFinished {
 		tab.VTMu.Lock()
-		got, more := tab.DrainOutputLocked(TermDrainBudgetBytes)
+		got, _ := tab.DrainOutputLocked(TermDrainBudgetBytes)
 		tab.VTMu.Unlock()
 		if got > TermDrainBudgetBytes {
 			t.Fatalf("drain exceeded budget: got %d > %d", got, TermDrainBudgetBytes)
 		}
 		totalDrained += got
-		if totalDrained >= len(payload) && !more {
+
+		select {
+		case err := <-writeDone:
+			if err != nil {
+				t.Fatalf("writer failed: %v", err)
+			}
+			writerFinished = true
+		case <-writeTimer.C:
+			t.Fatalf("backpressured writer did not unblock after inline draining %d/%d bytes", totalDrained, len(payload))
+		default:
+			if got == 0 {
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+	}
+
+	tailSeen := false
+	tailDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(tailDeadline) {
+		tab.VTMu.Lock()
+		if tab.Session.HasPendingOutput() {
+			got, _ := tab.DrainOutputLocked(TermDrainBudgetBytes)
+			if got > TermDrainBudgetBytes {
+				tab.VTMu.Unlock()
+				t.Fatalf("drain exceeded budget: got %d > %d", got, TermDrainBudgetBytes)
+			}
+		}
+		cap2 := tab.Session.CaptureScreen(terminal.CaptureOptions{ScrollbackLines: 100})
+		tab.VTMu.Unlock()
+		lastText = cap2.Text
+		if strings.Contains(cap2.Text, "END_MARKER_700KB") {
+			tailSeen = true
 			break
 		}
-		if got == 0 {
-			time.Sleep(5 * time.Millisecond)
-		}
+		time.Sleep(5 * time.Millisecond)
 	}
-
-	select {
-	case err := <-writeDone:
-		if err != nil {
-			t.Fatalf("writer failed: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("backpressured writer did not unblock after draining %d/%d bytes", totalDrained, len(payload))
-	}
-
-	tab.VTMu.Lock()
-	cap2 := tab.Session.CaptureScreen(terminal.CaptureOptions{ScrollbackLines: 100})
-	tab.VTMu.Unlock()
-	if !strings.Contains(cap2.Text, "END_MARKER_700KB") {
-		t.Fatalf("expected tail marker after bounded drain, got %q", cap2.Text)
+	if !tailSeen {
+		t.Fatalf("expected tail marker after bounded drain, got %q", lastText)
 	}
 }
 

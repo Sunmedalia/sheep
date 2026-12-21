@@ -267,3 +267,75 @@ func TestGUISubscribePTYRaw(t *testing.T) {
 		t.Fatal("subscribe did not stop after cancel")
 	}
 }
+
+func TestGUITabMoveAndMovePaneToTabAndPTYTabMove(t *testing.T) {
+	mgr := newGUITestManager(t)
+	// Create a second tab with a terminal pane.
+	tab2Resp := callTestRPC[daemon.MuxNewTabResponse](t, mgr, daemon.ActionMuxNewTab, daemon.MuxNewTabRequest{
+		Kind: "terminal",
+	})
+	snap1 := callTestRPC[daemon.GUISnapshotResponse](t, mgr, daemon.ActionGUISnapshot, nil)
+	ws := snap1.Workspaces[0]
+	if len(ws.Tabs) != 2 {
+		t.Fatalf("expected 2 tabs, got %d", len(ws.Tabs))
+	}
+	firstTabID := ws.Tabs[0].ID
+	secondTabID := ws.Tabs[1].ID
+
+	// Move second tab to index 0.
+	callTestRPC[daemon.MuxOKResponse](t, mgr, daemon.ActionGUITabMove, daemon.GUITabMoveRequest{
+		WorkspaceID: ws.ID,
+		TabID:       secondTabID,
+		NewIndex:    0,
+	})
+	snap2 := callTestRPC[daemon.GUISnapshotResponse](t, mgr, daemon.ActionGUISnapshot, nil)
+	if snap2.Workspaces[0].Tabs[0].ID != secondTabID {
+		t.Fatalf("expected tab %d moved to index 0, got %d", secondTabID, snap2.Workspaces[0].Tabs[0].ID)
+	}
+
+	// Split tab 2 so it has two panes, then move one into firstTabID.
+	splitResp := callTestRPC[daemon.MuxSplitResponse](t, mgr, daemon.ActionMuxSplit, daemon.MuxSplitRequest{
+		Axis: "horizontal",
+		Kind: "terminal",
+	})
+	callTestRPC[daemon.MuxOKResponse](t, mgr, daemon.ActionGUILayoutMovePaneToTab, daemon.GUILayoutMovePaneToTabRequest{
+		WorkspaceID:   ws.ID,
+		SourcePaneUID: splitResp.Pane.UID,
+		TargetTabID:   firstTabID,
+	})
+	snap3 := callTestRPC[daemon.GUISnapshotResponse](t, mgr, daemon.ActionGUISnapshot, nil)
+	var foundInFirst bool
+	for _, tab := range snap3.Workspaces[0].Tabs {
+		if tab.ID == firstTabID {
+			for _, p := range tab.Panes {
+				if p.UID == splitResp.Pane.UID {
+					foundInFirst = true
+				}
+			}
+		}
+	}
+	if !foundInFirst {
+		t.Fatalf("expected moved pane %s to appear in tab %d", splitResp.Pane.UID, firstTabID)
+	}
+
+	// Create a second terminal sub-tab and reorder it to index 0.
+	termUID := tab2Resp.Pane.UID
+	ptNew := callTestRPC[daemon.GUIPTYTabResponse](t, mgr, daemon.ActionGUIPTYTab, daemon.GUIPTYTabRequest{
+		Op:     "new",
+		Target: termUID,
+		Title:  "second",
+	})
+	if len(ptNew.Tabs) != 2 {
+		t.Fatalf("expected 2 terminal tabs, got %d", len(ptNew.Tabs))
+	}
+	movedID := ptNew.Tabs[1].ID
+	ptMove := callTestRPC[daemon.GUIPTYTabResponse](t, mgr, daemon.ActionGUIPTYTab, daemon.GUIPTYTabRequest{
+		Op:        "move",
+		Target:    termUID,
+		TermTabID: movedID,
+		NewIndex:  0,
+	})
+	if ptMove.Tabs[0].ID != movedID {
+		t.Fatalf("expected terminal tab %d moved to index 0, got %d", movedID, ptMove.Tabs[0].ID)
+	}
+}

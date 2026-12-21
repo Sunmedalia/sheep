@@ -566,9 +566,9 @@ func ThemePresets() []ThemePreset {
 		},
 		// --- Designer dual-tone contrast themes (GUI studio series) ---
 		{
-			Label: "Mist & Navy", Description: "Light · cool mist & deep navy",
+			Label: "Mist & Navy", Description: "Light · porcelain & deep navy",
 			Theme: Theme{
-				Name: "mist-navy", Background: "#F1F3F7", Foreground: "#182234", Accent: "#2563EB",
+				Name: "mist-navy", Background: "#E9EEF6", Foreground: "#182234", Accent: "#2563EB",
 				Success: "#157A4B", Warning: "#A35700", Danger: "#C42B3B", Info: "#1668A8",
 				DiffAddBG: "#DCF2E6", DiffAddFG: "#115D38", DiffDelBG: "#FAE2E4", DiffDelFG: "#9E1F2D",
 				ANSI: [16]string{
@@ -578,9 +578,9 @@ func ThemePresets() []ThemePreset {
 			},
 		},
 		{
-			Label: "Sand & Forest", Description: "Light · warm linen & pine forest",
+			Label: "Sand & Forest", Description: "Light · stoneware & pine forest",
 			Theme: Theme{
-				Name: "sand-forest", Background: "#F4F0E8", Foreground: "#22201C", Accent: "#B84A24",
+				Name: "sand-forest", Background: "#ECE5DA", Foreground: "#22201C", Accent: "#B54D27",
 				Success: "#1D6B4A", Warning: "#985408", Danger: "#B82A2A", Info: "#1C5D8C",
 				DiffAddBG: "#DFEFE5", DiffAddFG: "#155438", DiffDelBG: "#F7E1DF", DiffDelFG: "#951F1F",
 				ANSI: [16]string{
@@ -626,9 +626,9 @@ func ThemePresets() []ThemePreset {
 			},
 		},
 		{
-			Label: "Midnight & Amber", Description: "Dark · midnight navy & espresso gold",
+			Label: "Midnight & Amber", Description: "Dark · nocturne navy & muted amber",
 			Theme: Theme{
-				Name: "midnight-amber", Background: "#121826", Foreground: "#EDF2FC", Accent: "#E8A849",
+				Name: "midnight-amber", Background: "#0E121B", Foreground: "#EDF2FC", Accent: "#EFA94A",
 				Success: "#7CD9A3", Warning: "#F3C56B", Danger: "#F77F8E", Info: "#72BCF7",
 				DiffAddBG: "#183029", DiffAddFG: "#92E6B5", DiffDelBG: "#381E28", DiffDelFG: "#FF97A4",
 				ANSI: [16]string{
@@ -638,9 +638,9 @@ func ThemePresets() []ThemePreset {
 			},
 		},
 		{
-			Label: "Obsidian & Pine", Description: "Dark · carbon obsidian & botanical pine",
+			Label: "Obsidian & Pine", Description: "Dark · evergreen & smoked carbon",
 			Theme: Theme{
-				Name: "obsidian-pine", Background: "#15181E", Foreground: "#EEF2F7", Accent: "#68C9A1",
+				Name: "obsidian-pine", Background: "#121417", Foreground: "#EEF2F7", Accent: "#58CFA5",
 				Success: "#86DBA1", Warning: "#E9C478", Danger: "#F48490", Info: "#7DC4F0",
 				DiffAddBG: "#1A3129", DiffAddFG: "#9CE8B6", DiffDelBG: "#382026", DiffDelFG: "#FF9BA6",
 				ANSI: [16]string{
@@ -650,14 +650,50 @@ func ThemePresets() []ThemePreset {
 			},
 		},
 		{
-			Label: "Nordic Ink & Rust", Description: "Dark · nordic slate & muted rust",
+			Label: "Nordic Ink & Rust", Description: "Dark · fjord slate & copper",
 			Theme: Theme{
-				Name: "nordic-rust", Background: "#1B202A", Foreground: "#EEF2F9", Accent: "#E58569",
+				Name: "nordic-rust", Background: "#141820", Foreground: "#EEF2F9", Accent: "#E38866",
 				Success: "#8BD4A3", Warning: "#ECC578", Danger: "#F5838D", Info: "#73C6DB",
 				DiffAddBG: "#1E342C", DiffAddFG: "#A1E3B7", DiffDelBG: "#3C2229", DiffDelFG: "#FF9CA5",
 				ANSI: [16]string{
 					"#232936", "#EE7782", "#7FCCA0", "#E3BA6A", "#7EB3E6", "#C29FF0", "#68BBD1", "#D8E0EE",
 					"#95A2B8", "#FF9CA5", "#A1E3B7", "#F2D28B", "#9AC7F2", "#D5BAFA", "#89D4E8", "#F7F9FC",
+				},
+			},
+		},
+		{
+			Label: "Bordeaux & Ink", Description: "Dark · velvet plum & indigo slate",
+			Theme: Theme{
+				Name: "bordeaux-ink", Background: "#10131C", Foreground: "#F2EDF5", Accent: "#EB829D",
+				Success: "#78D8A8", Warning: "#F0C674", Danger: "#FF8095", Info: "#84B6F7",
+				DiffAddBG: "#173128", DiffAddFG: "#98E8BF", DiffDelBG: "#3B1B2A", DiffDelFG: "#FF9FB0",
+				ANSI: [16]string{
+					"#171B2C", "#F27B9B", "#78D8A8", "#F0C674", "#84B6F7", "#CF9BF7", "#6CD4D4", "#DDD5E6",
+					"#988CA6", "#FF9FB0", "#98E8BF", "#F7D996", "#A6CBFC", "#DFBAFF", "#90E6E6", "#FAF7FC",
+				},
+			},
+		},
+		{
+			Label: "Cobalt & Clay", Description: "Dark · architectural cobalt & stone",
+			Theme: Theme{
+				Name: "cobalt-clay", Background: "#141519", Foreground: "#F2EFEA", Accent: "#E87E56",
+				Success: "#78D4A4", Warning: "#F2C46D", Danger: "#FA7D82", Info: "#63A4FF",
+				DiffAddBG: "#183026", DiffAddFG: "#96E3BC", DiffDelBG: "#3B1F22", DiffDelFG: "#FF9FA3",
+				ANSI: [16]string{
+					"#201E23", "#FA7D82", "#78D4A4", "#F2C46D", "#63A4FF", "#C69AF5", "#68CBD4", "#DCD6CF",
+					"#9B938A", "#FF9FA3", "#96E3BC", "#F7D68F", "#87BAFF", "#D8B8FF", "#8AE0E8", "#FAF8F5",
+				},
+			},
+		},
+		{
+			Label: "Amethyst & Obsidian", Description: "Dark · linear violet & pure carbon",
+			Theme: Theme{
+				Name: "amethyst-carbon", Background: "#0F1117", Foreground: "#EEF0F8", Accent: "#9B8AFB",
+				Success: "#34D399", Warning: "#FBBF64", Danger: "#FB7185", Info: "#60A5FA",
+				DiffAddBG: "#122E27", DiffAddFG: "#6EE7B7", DiffDelBG: "#381B26", DiffDelFG: "#FDA4AF",
+				ANSI: [16]string{
+					"#171A23", "#FB7185", "#34D399", "#FBBF64", "#60A5FA", "#A78BFA", "#22D3EE", "#D6DAE8",
+					"#8E95AD", "#FDA4AF", "#6EE7B7", "#FCD385", "#93C5FD", "#C4B5FD", "#67E8F9", "#F8FAFC",
 				},
 			},
 		},

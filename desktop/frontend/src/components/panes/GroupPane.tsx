@@ -485,10 +485,10 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
 
   return (
     <div className="flex flex-col w-full h-full min-w-0 min-h-0" style={{ background: 'transparent' }}>
-      {/* Sub-toolbar */}
+      {/* Minimal sub-toolbar */}
       <div
-        className="h-9 px-2.5 flex items-center justify-between gap-2 shrink-0 select-none overflow-x-auto"
-        style={{ background: 'var(--raised)', borderBottom: '1px solid var(--border)' }}
+        className="h-8 px-2.5 flex items-center justify-between gap-2 shrink-0 select-none overflow-x-auto"
+        style={{ background: 'transparent', borderBottom: '1px solid var(--glass-border)' }}
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <div className="relative inline-flex items-center">
@@ -556,15 +556,11 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          <div className="flex items-center p-0.5 rounded" style={{ background: 'var(--bg)' }}>
+          <div className="dodo-segmented">
             <button
               type="button"
               onClick={() => setView('timeline')}
-              className="h-5 px-2 rounded text-[10.5px] inline-flex items-center gap-1"
-              style={{
-                background: view === 'timeline' ? 'var(--raised)' : 'transparent',
-                color: view === 'timeline' ? 'var(--fg)' : 'var(--muted)',
-              }}
+              className={`dodo-segmented-item cursor-pointer ${view === 'timeline' ? 'dodo-segmented-active' : ''}`}
             >
               <MessageSquare size={10} />
               <span>Timeline</span>
@@ -572,11 +568,7 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
             <button
               type="button"
               onClick={() => setView('compare')}
-              className="h-5 px-2 rounded text-[10.5px] inline-flex items-center gap-1"
-              style={{
-                background: view === 'compare' ? 'var(--raised)' : 'transparent',
-                color: view === 'compare' ? 'var(--fg)' : 'var(--muted)',
-              }}
+              className={`dodo-segmented-item cursor-pointer ${view === 'compare' ? 'dodo-segmented-active' : ''}`}
             >
               <Columns2 size={10} />
               <span>Compare Round</span>
@@ -670,12 +662,12 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         </form>
       )}
 
-      {/* Pinned Decisions Strip */}
+      {/* Lightweight Pinned Decisions Strip */}
       <div
-        className="px-3 py-1.5 shrink-0"
+        className="px-3 py-1 shrink-0"
         style={{
-          background: 'color-mix(in srgb, var(--accent) 8%, var(--surface))',
-          borderBottom: '1px solid var(--border)',
+          background: 'transparent',
+          borderBottom: '1px solid var(--glass-border)',
         }}
       >
         <div className="flex items-center justify-between gap-2">
@@ -992,31 +984,53 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
           {/* Composer */}
           <div
             className="px-3 py-2 shrink-0 relative"
-            style={{ background: 'var(--surface)', borderTop: '1px solid var(--border)' }}
+            style={{ background: 'transparent' }}
           >
-            {/* Quick Slash Pills */}
-            <div className="flex items-center gap-1 pb-1.5 overflow-x-auto text-[10.5px] font-mono-code">
-              {['/discuss ', '/council ', '/critique', '/summarize ', '/decision ', '/compact', '/clear'].map((cmd) => (
-                <button
-                  key={cmd}
-                  type="button"
-                  onClick={() => {
-                    setDraft((prev) => (prev ? `${prev} ${cmd}` : cmd))
-                    textareaRef.current?.focus()
-                  }}
-                  className="px-1.5 py-0.5 rounded shrink-0 hover:bg-[var(--selection)]"
-                  style={{ background: 'var(--bg)', color: 'var(--muted)', border: '1px solid var(--border)' }}
-                >
-                  {cmd.trim()}
-                </button>
-              ))}
-              {replyToCode && (
-                <span className="ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded" style={{ background: 'var(--selection)', color: 'var(--accent)' }}>
+            {replyToCode && (
+              <div className="flex items-center justify-end pb-1 text-[10.5px] font-mono-code">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full" style={{ background: 'var(--selection)', color: 'var(--accent)' }}>
                   Replying #{replyToCode}
-                  <button type="button" onClick={() => setReplyToCode(null)}><X size={10} /></button>
+                  <button type="button" onClick={() => setReplyToCode(null)} className="cursor-pointer"><X size={10} /></button>
                 </span>
-              )}
-            </div>
+              </div>
+            )}
+
+            {/* Slash command autocomplete (replaces cluttered command pill bar) */}
+            {/^\/([a-zA-Z]*)$/.test(draft) && (
+              <div
+                data-testid="group-slash-autocomplete"
+                className="dodo-context-menu absolute bottom-full left-3 right-3 mb-1 max-w-sm p-1 z-30"
+              >
+                {[
+                  { cmd: '/discuss ', desc: 'Open multi-agent discussion' },
+                  { cmd: '/council ', desc: 'Blind multi-reviewer council' },
+                  { cmd: '/critique', desc: 'Cross-critique latest responses' },
+                  { cmd: '/summarize ', desc: 'Summarize a member output' },
+                  { cmd: '/decision ', desc: 'Pin authoritative decision' },
+                  { cmd: '/compact', desc: 'Compact member sessions' },
+                  { cmd: '/clear', desc: 'Clear group history' },
+                ]
+                  .filter((c) => c.cmd.toLowerCase().includes(draft.trim().toLowerCase()))
+                  .map((c) => (
+                    <button
+                      key={c.cmd}
+                      type="button"
+                      onClick={() => {
+                        setDraft(c.cmd)
+                        textareaRef.current?.focus()
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-[6px] flex items-center justify-between gap-2 text-left text-[11.5px] hover:bg-[var(--selection)] cursor-pointer"
+                    >
+                      <span className="font-mono-code font-semibold" style={{ color: 'var(--accent)' }}>
+                        {c.cmd.trim()}
+                      </span>
+                      <span className="text-[10.5px] truncate" style={{ color: 'var(--muted)' }}>
+                        {c.desc}
+                      </span>
+                    </button>
+                  ))}
+              </div>
+            )}
 
             {/* @mention autocomplete */}
             {mentionOptions.length > 0 && (

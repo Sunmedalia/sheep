@@ -297,6 +297,19 @@ type GUILayoutDockRequest struct {
 	Position      string `json:"position"` // "left" | "right" | "top" | "bottom" | "swap"
 }
 
+type GUITabMoveRequest struct {
+	WorkspaceID int `json:"workspaceId"`
+	TabID       int `json:"tabId"`
+	NewIndex    int `json:"newIndex"`
+}
+
+type GUILayoutMovePaneToTabRequest struct {
+	WorkspaceID   int    `json:"workspaceId"`
+	SourcePaneUID string `json:"sourcePaneUid,omitempty"`
+	SourcePaneID  int    `json:"sourcePaneId,omitempty"`
+	TargetTabID   int    `json:"targetTabId"`
+}
+
 type GUISwitchWorkspaceRequest struct {
 	WorkspaceID int    `json:"workspaceId,omitempty"`
 	TabID       int    `json:"tabId,omitempty"`
@@ -320,12 +333,13 @@ type GUIPTYResizeRequest struct {
 }
 
 type GUIPTYTabRequest struct {
-	Op        string `json:"op"` // "new" | "switch" | "close" | "rename"
+	Op        string `json:"op"` // "new" | "switch" | "close" | "rename" | "move"
 	Target    string `json:"target"`
 	TermTabID int    `json:"termTabId,omitempty"`
 	Title     string `json:"title,omitempty"`
 	Cmd       string `json:"cmd,omitempty"`
 	Dir       string `json:"dir,omitempty"`
+	NewIndex  int    `json:"newIndex,omitempty"`
 }
 
 type GUIPTYTabResponse struct {
