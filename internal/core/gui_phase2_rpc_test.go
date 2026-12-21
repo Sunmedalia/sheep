@@ -1,0 +1,136 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"dodo/internal/config"
+	"dodo/internal/daemon"
+)
+
+func initTempGitRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	run("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc main() {\n\tprintln(\"hello\")\n}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "main.go")
+	run("commit", "-m", "initial commit")
+	// Modify file for diff review test.
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\n// 中文注释\nfunc main() {\n\tprintln(\"world\")\n}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestGUIPhase2DiffFilesGitAndGroup(t *testing.T) {
+	dir := initTempGitRepo(t)
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        dir,
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	// 1. Diff snapshot
+	diffSnap := callTestRPC[daemon.GUIDiffSnapshotResponse](t, mgr, daemon.ActionGUIDiffSnapshot, daemon.GUIDiffSnapshotRequest{Refresh: true})
+	if diffSnap.Branch != "main" {
+		t.Fatalf("expected branch main, got %q", diffSnap.Branch)
+	}
+	if len(diffSnap.Files) != 1 || len(diffSnap.Files[0].Hunks) == 0 {
+		t.Fatalf("expected 1 modified file with hunks, got %d files", len(diffSnap.Files))
+	}
+	f := diffSnap.Files[0]
+
+	// Ensure empty slices marshal as [] not null.
+	diffRaw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionGUIDiffSnapshot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diffMap map[string]json.RawMessage
+	if err := json.Unmarshal(diffRaw, &diffMap); err != nil {
+		t.Fatal(err)
+	}
+	if string(diffMap["issues"]) != "[]" {
+		t.Fatalf("expected issues:[], got %q", string(diffMap["issues"]))
+	}
+
+	// Accept hunk + Undo accept
+	afterAccept := callTestRPC[daemon.GUIDiffSnapshotResponse](t, mgr, daemon.ActionGUIDiffAction, daemon.GUIDiffActionRequest{
+		Op:          "accept_hunk",
+		AbsPath:     f.AbsPath,
+		ExpectedRev: f.Rev,
+		HunkIdx:     0,
+	})
+	if afterAccept.Summary.PendingFiles != 0 {
+		t.Fatalf("expected 0 pending files after accept, got %d", afterAccept.Summary.PendingFiles)
+	}
+
+	// 2. Git branches & log
+	brResp := callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{Op: "branches"})
+	if len(brResp.Branches) == 0 || brResp.Branch != "main" {
+		t.Fatalf("unexpected branches response: %+v", brResp)
+	}
+	logResp := callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{Op: "log", Limit: 5})
+	if len(logResp.Commits) != 1 || logResp.Commits[0].Subject != "initial commit" {
+		t.Fatalf("unexpected log response: %+v", logResp)
+	}
+
+	// 3. Files tree, read (syntax spans), and search
+	tree := callTestRPC[daemon.GUIFilesTreeResponse](t, mgr, daemon.ActionGUIFilesTree, daemon.GUIFilesTreeRequest{Refresh: true})
+	if len(tree.Rows) == 0 {
+		t.Fatal("expected non-empty file tree")
+	}
+	readResp := callTestRPC[daemon.GUIFilesReadResponse](t, mgr, daemon.ActionGUIFilesRead, daemon.GUIFilesReadRequest{Path: "main.go"})
+	if len(readResp.Lines) < 5 {
+		t.Fatalf("expected >=5 lines, got %d", len(readResp.Lines))
+	}
+	if len(readResp.LineSpans) != len(readResp.Lines) {
+		t.Fatalf("expected lineSpans len %d == lines len %d", len(readResp.LineSpans), len(readResp.Lines))
+	}
+	if !strings.Contains(readResp.Lines[2], "中文注释") {
+		t.Fatalf("expected UTF-8 comment line, got %q", readResp.Lines[2])
+	}
+	searchResp := callTestRPC[daemon.GUIFilesSearchResponse](t, mgr, daemon.ActionGUIFilesSearch, daemon.GUIFilesSearchRequest{Query: "main"})
+	if len(searchResp.Files) != 1 || searchResp.Files[0] != "main.go" {
+		t.Fatalf("unexpected search response: %+v", searchResp)
+	}
+
+	// 4. Group set pane
+	gpResp := callTestRPC[daemon.MuxOKResponse](t, mgr, daemon.ActionGUIGroupSetPane, daemon.GUIGroupSetPaneRequest{GroupID: "grp_demo", Open: true})
+	if !gpResp.OK || gpResp.PaneUID == "" {
+		t.Fatalf("unexpected group.set_pane response: %+v", gpResp)
+	}
+	snap := callTestRPC[daemon.GUISnapshotResponse](t, mgr, daemon.ActionGUISnapshot, nil)
+	foundGroup := false
+	for _, tab := range snap.Workspaces[0].Tabs {
+		for _, p := range tab.Panes {
+			if p.UID == gpResp.PaneUID && p.Kind == "group" && p.GroupID == "grp_demo" {
+				foundGroup = true
+			}
+		}
+	}
+	if !foundGroup {
+		t.Fatal("expected opened group pane with groupId=grp_demo in gui.snapshot")
+	}
+}

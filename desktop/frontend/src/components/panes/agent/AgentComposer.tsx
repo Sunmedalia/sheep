@@ -1,0 +1,577 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { AtSign, FileCode2, ImagePlus, ListPlus, Send, Square, X } from 'lucide-react'
+import { callRPC } from '../../../api/client'
+import type {
+  GUIAvailableModel,
+  GUIFilesSearchResponse,
+  GUIImageAttachment,
+  GUISlashCommandDTO,
+} from '../../../api/types'
+import { PopoverSelect, type PopoverOption } from '../../shared/PopoverSelect'
+
+export interface LongPaste {
+  id: string
+  text: string
+  lines: number
+}
+
+interface AgentComposerProps {
+  projectId: string
+  workspaceId: number
+  prompt: string
+  setPrompt: React.Dispatch<React.SetStateAction<string>>
+  images: GUIImageAttachment[]
+  setImages: React.Dispatch<React.SetStateAction<GUIImageAttachment[]>>
+  pastes: LongPaste[]
+  setPastes: React.Dispatch<React.SetStateAction<LongPaste[]>>
+  queued: string[]
+  turnActive: boolean
+  availableModels: GUIAvailableModel[]
+  providerId?: string
+  model?: string
+  mode: string
+  effort: string
+  onChangeModel: (providerId: string, model: string) => void
+  onChangeMode: (mode: string) => void
+  onChangeEffort: (effort: string) => void
+  onSubmit: (queue?: boolean) => void
+  onCancel: () => void
+  onCompact: () => void
+  slashCommands: GUISlashCommandDTO[]
+  ctxPct: number
+  ctxUsed: number
+  ctxWindow: number
+  cachePct: number
+  costUsd?: number
+  hasPricing?: boolean
+  speedTps?: number
+  stateLabel: string
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>
+}
+
+function fmtTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
+  return String(n)
+}
+
+export const AgentComposer: React.FC<AgentComposerProps> = ({
+  projectId,
+  workspaceId,
+  prompt,
+  setPrompt,
+  images,
+  setImages,
+  pastes,
+  setPastes,
+  queued,
+  turnActive,
+  availableModels,
+  providerId,
+  model,
+  mode,
+  effort,
+  onChangeModel,
+  onChangeMode,
+  onChangeEffort,
+  onSubmit,
+  onCancel,
+  onCompact,
+  slashCommands,
+  ctxPct,
+  ctxUsed,
+  ctxWindow,
+  cachePct,
+  costUsd,
+  hasPricing,
+  speedTps,
+  stateLabel,
+  textareaRef,
+}) => {
+  const [editingPaste, setEditingPaste] = useState<string | null>(null)
+  const [slashCursor, setSlashCursor] = useState(0)
+  const [mentionFiles, setMentionFiles] = useState<string[]>([])
+  const [mentionCursor, setMentionCursor] = useState(0)
+  const [dragOver, setDragOver] = useState(false)
+  const prevMentionQueryRef = useRef<string | null>(null)
+
+  // Auto-grow textarea between 44px and 180px.
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.max(44, Math.min(180, el.scrollHeight))}px`
+  }, [prompt, textareaRef])
+
+  // Slash command autocomplete (exact trigger: leading /token)
+  const slashToken = /^\/([^\s\n]*)$/.exec(prompt)
+  const slashMatches = slashToken
+    ? slashCommands
+        .filter((c) => c.name.toLowerCase().includes(slashToken[1].toLowerCase()))
+        .slice(0, 12)
+    : []
+
+  // @file mention autocomplete (active anywhere at end of current text)
+  const mentionMatch = !slashToken ? /(?:^|\s)@([^\s@]*)$/.exec(prompt) : null
+  const mentionQuery = mentionMatch ? mentionMatch[1] : null
+
+  useEffect(() => {
+    if (mentionQuery === null || !projectId) {
+      setMentionFiles([])
+      prevMentionQueryRef.current = null
+      return
+    }
+    prevMentionQueryRef.current = mentionQuery
+    const timer = window.setTimeout(() => {
+      void callRPC<GUIFilesSearchResponse>(projectId, 'gui.files.search', {
+        workspaceId,
+        query: mentionQuery,
+        limit: 10,
+      })
+        .then((res) => {
+          if (prevMentionQueryRef.current === mentionQuery) {
+            setMentionFiles(res.files || [])
+            setMentionCursor(0)
+          }
+        })
+        .catch(() => setMentionFiles([]))
+    }, 90)
+    return () => window.clearTimeout(timer)
+  }, [mentionQuery, projectId, workspaceId])
+
+  const acceptMention = (relPath: string) => {
+    setPrompt((prev) => prev.replace(/@([^\s@]*)$/, `@${relPath} `))
+    setMentionFiles([])
+    setMentionCursor(0)
+    textareaRef.current?.focus()
+  }
+
+  const readImageFile = (file: File) => {
+    if (!file.type.startsWith('image/')) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      const result = String(reader.result || '')
+      const comma = result.indexOf(',')
+      const data = comma >= 0 ? result.slice(comma + 1) : result
+      setImages((prev) => [...prev, { label: file.name || 'image', mimeType: file.type, data }])
+    }
+    reader.readAsDataURL(file)
+  }
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData.files || [])
+    const imgFiles = files.filter((f) => f.type.startsWith('image/'))
+    if (imgFiles.length > 0) {
+      e.preventDefault()
+      imgFiles.forEach(readImageFile)
+      return
+    }
+    const text = e.clipboardData.getData('text/plain')
+    const lines = text.split('\n').length
+    if (lines > 6 || text.length > 600) {
+      e.preventDefault()
+      setPastes((prev) => [
+        ...prev,
+        { id: `p-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, text, lines },
+      ])
+    }
+  }
+
+  const handleDrop = (e: React.DragEvent) => {
+    setDragOver(false)
+    const dodoFile = e.dataTransfer.getData('application/x-dodo-file')
+    if (dodoFile) {
+      e.preventDefault()
+      setPrompt((prev) => (prev ? `${prev.trimEnd()} @${dodoFile} ` : `@${dodoFile} `))
+      textareaRef.current?.focus()
+      return
+    }
+    const files = Array.from(e.dataTransfer.files || []).filter((f) => f.type.startsWith('image/'))
+    if (files.length > 0) {
+      e.preventDefault()
+      files.forEach(readImageFile)
+    }
+  }
+
+  const modelOptions: PopoverOption[] = availableModels.map((m) => ({
+    value: `${m.providerId}/${m.model}`,
+    label: m.label || m.model,
+    group: m.providerId,
+    description: m.model,
+  }))
+  const currentModelValue = providerId && model ? `${providerId}/${model}` : ''
+  if (model && !modelOptions.some((o) => o.value === currentModelValue)) {
+    modelOptions.unshift({ value: currentModelValue, label: model, group: providerId || 'Active' })
+  }
+
+  const modeTone: PopoverOption['tone'] =
+    mode === 'bypass' ? 'danger' : mode === 'plan' ? 'info' : mode === 'ask' ? 'warning' : 'success'
+
+  const modeOptions: PopoverOption[] = [
+    { value: 'auto', label: 'Auto', description: 'Run safe actions automatically', tone: 'success' },
+    { value: 'plan', label: 'Plan', description: 'Design before editing files', tone: 'info' },
+    { value: 'ask', label: 'Ask', description: 'Confirm every tool action', tone: 'warning' },
+    { value: 'bypass', label: 'Bypass', description: 'Skip all approval prompts', tone: 'danger' },
+  ]
+
+  const effortOptions: PopoverOption[] = [
+    { value: '', label: 'Default', description: 'Model default reasoning' },
+    { value: 'off', label: 'Off' },
+    { value: 'low', label: 'Low' },
+    { value: 'medium', label: 'Medium' },
+    { value: 'high', label: 'High' },
+    { value: 'max', label: 'Max' },
+  ]
+
+  return (
+    <div className="mx-3 mb-2.5 pt-1 shrink-0" style={{ background: 'transparent' }}>
+      <div className="max-w-[820px] w-full mx-auto">
+        {queued.length > 0 && (
+          <div
+            className="mb-1.5 px-2.5 py-1.5 rounded-[8px] text-[11px] flex items-center gap-2"
+            style={{ background: 'var(--raised)', color: 'var(--muted)', border: '1px solid var(--border)' }}
+          >
+            <span className="font-semibold shrink-0" style={{ color: 'var(--accent)' }}>
+              Queued ({queued.length}):
+            </span>
+            <span className="truncate">{queued[0]}</span>
+          </div>
+        )}
+
+        {(pastes.length > 0 || images.length > 0) && (
+          <div className="mb-1.5 flex flex-wrap gap-1.5">
+            {pastes.map((ps) => (
+              <div
+                key={ps.id}
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] text-[11px] font-mono-code"
+                style={{ background: 'var(--raised)', border: '1px solid var(--border)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setEditingPaste(editingPaste === ps.id ? null : ps.id)}
+                  className="hover:underline"
+                >
+                  Pasted {ps.lines} lines
+                </button>
+                <button type="button" onClick={() => setPastes((prev) => prev.filter((x) => x.id !== ps.id))}>
+                  <X size={11} />
+                </button>
+              </div>
+            ))}
+            {images.map((im, idx) => (
+              <div
+                key={idx}
+                className="inline-flex items-center gap-1.5 px-1.5 py-1 rounded-[7px] text-[11px]"
+                style={{ background: 'var(--raised)', border: '1px solid var(--border)' }}
+              >
+                <img
+                  src={`data:${im.mimeType};base64,${im.data}`}
+                  alt={im.label || 'attachment'}
+                  className="w-6 h-6 object-cover rounded"
+                />
+                <span className="max-w-[100px] truncate">{im.label || 'image'}</span>
+                <button type="button" onClick={() => setImages((prev) => prev.filter((_, i) => i !== idx))}>
+                  <X size={11} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {editingPaste && (
+          <textarea
+            value={pastes.find((p) => p.id === editingPaste)?.text || ''}
+            onChange={(e) => {
+              const val = e.target.value
+              setPastes((prev) =>
+                prev.map((p) => (p.id === editingPaste ? { ...p, text: val, lines: val.split('\n').length } : p)),
+              )
+            }}
+            rows={5}
+            className="w-full mb-1.5 p-2 rounded-[var(--radius-sm)] text-[11.5px] font-mono-code outline-none resize-y"
+            style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--accent)' }}
+          />
+        )}
+
+        <div
+          className="relative"
+          onDragOver={(e) => {
+            e.preventDefault()
+            setDragOver(true)
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={handleDrop}
+        >
+          {/* Slash Command Autocomplete */}
+          {slashMatches.length > 0 && (
+            <div
+              data-testid="slash-autocomplete"
+              className="dodo-context-menu absolute bottom-full left-0 right-0 mb-1.5 max-h-52 overflow-y-auto p-1 z-30"
+            >
+              {slashMatches.map((cmd, idx) => (
+                <button
+                  key={cmd.name}
+                  type="button"
+                  onMouseEnter={() => setSlashCursor(idx)}
+                  onClick={() => {
+                    setPrompt(`${cmd.name} `)
+                    setSlashCursor(0)
+                    textareaRef.current?.focus()
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-[6px] text-left flex items-center justify-between gap-2 text-[11.5px]"
+                  style={{ background: idx === slashCursor ? 'var(--selection)' : 'transparent' }}
+                >
+                  <span className="font-mono-code font-semibold" style={{ color: 'var(--accent)' }}>
+                    {cmd.name}
+                  </span>
+                  <span className="text-[10.5px] truncate" style={{ color: 'var(--muted)' }}>
+                    {cmd.description}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* @ File Mention Autocomplete */}
+          {mentionFiles.length > 0 && (
+            <div
+              data-testid="mention-autocomplete"
+              className="dodo-context-menu absolute bottom-full left-0 right-0 mb-1.5 max-h-52 overflow-y-auto p-1 z-30"
+            >
+              <div className="px-2.5 py-1 text-[9.5px] uppercase tracking-wider font-semibold" style={{ color: 'var(--muted)' }}>
+                Mention file
+              </div>
+              {mentionFiles.map((relPath, idx) => (
+                <button
+                  key={relPath}
+                  type="button"
+                  onMouseEnter={() => setMentionCursor(idx)}
+                  onClick={() => acceptMention(relPath)}
+                  className="w-full px-2.5 py-1.5 rounded-[6px] text-left flex items-center gap-2 text-[11.5px] font-mono-code"
+                  style={{ background: idx === mentionCursor ? 'var(--selection)' : 'transparent' }}
+                >
+                  <FileCode2 size={12} style={{ color: 'var(--accent)' }} className="shrink-0" />
+                  <span className="truncate">{relPath}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div
+            className="dodo-glass-composer p-2.5 flex flex-col gap-2"
+            style={dragOver ? { borderColor: 'var(--accent)', boxShadow: '0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent)' } : undefined}
+          >
+            <textarea
+              ref={textareaRef}
+              value={prompt}
+              onChange={(e) => {
+                setPrompt(e.target.value)
+                setSlashCursor(0)
+              }}
+              onPaste={handlePaste}
+              onKeyDown={(e) => {
+                if (slashMatches.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    setSlashCursor((c) => Math.min(slashMatches.length - 1, c + 1))
+                    return
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    setSlashCursor((c) => Math.max(0, c - 1))
+                    return
+                  }
+                  if (e.key === 'Tab') {
+                    e.preventDefault()
+                    const picked = slashMatches[slashCursor] || slashMatches[0]
+                    if (picked) setPrompt(`${picked.name} `)
+                    return
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault()
+                    setPrompt('')
+                    return
+                  }
+                }
+                if (mentionFiles.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    setMentionCursor((c) => Math.min(mentionFiles.length - 1, c + 1))
+                    return
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    setMentionCursor((c) => Math.max(0, c - 1))
+                    return
+                  }
+                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                    e.preventDefault()
+                    acceptMention(mentionFiles[mentionCursor] || mentionFiles[0])
+                    return
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault()
+                    setMentionFiles([])
+                    return
+                  }
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault()
+                  onSubmit(false)
+                } else if (e.key === 'g' && e.ctrlKey) {
+                  e.preventDefault()
+                  onSubmit(true)
+                }
+              }}
+              rows={2}
+              placeholder="Ask Sheep... (@ files · / commands · Enter send · Shift+Enter newline)"
+              className="w-full bg-transparent outline-none resize-none text-[var(--ui-fs)] px-0.5 leading-relaxed"
+              style={{ color: 'var(--fg)', minHeight: 44, maxHeight: 180 }}
+            />
+
+            {/* Integrated Compact Controls Bar */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <PopoverSelect
+                  compact
+                  placement="top"
+                  value={currentModelValue}
+                  options={modelOptions}
+                  placeholder={model || 'Model'}
+                  ariaLabel="Select model"
+                  maxWidth={190}
+                  onChange={(val) => {
+                    const slash = val.indexOf('/')
+                    if (slash > 0) onChangeModel(val.slice(0, slash), val.slice(slash + 1))
+                  }}
+                />
+                <PopoverSelect
+                  compact
+                  placement="top"
+                  searchable={false}
+                  value={mode}
+                  options={modeOptions}
+                  tone={modeTone}
+                  ariaLabel="Select mode"
+                  maxWidth={100}
+                  onChange={onChangeMode}
+                />
+                <PopoverSelect
+                  compact
+                  placement="top"
+                  searchable={false}
+                  value={effort}
+                  options={effortOptions}
+                  placeholder="Effort"
+                  ariaLabel="Reasoning effort"
+                  title="Reasoning Effort"
+                  maxWidth={100}
+                  onChange={onChangeEffort}
+                />
+                <button
+                  type="button"
+                  title="Mention file (@)"
+                  onClick={() => {
+                    setPrompt((prev) => (prev && !prev.endsWith(' ') ? `${prev} @` : `${prev}@`))
+                    textareaRef.current?.focus()
+                  }}
+                  className="h-6 w-6 flex items-center justify-center rounded-full hover:bg-[var(--raised)]"
+                  style={{ color: 'var(--muted)' }}
+                >
+                  <AtSign size={13} />
+                </button>
+                <label
+                  title="Attach image"
+                  className="h-6 w-6 flex items-center justify-center rounded-full cursor-pointer hover:bg-[var(--raised)]"
+                  style={{ color: 'var(--muted)' }}
+                >
+                  <ImagePlus size={13} />
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      Array.from(e.target.files || []).forEach(readImageFile)
+                      e.target.value = ''
+                    }}
+                  />
+                </label>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {turnActive && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onSubmit(true)}
+                      title="Queue follow-up (Ctrl+G)"
+                      className="h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1 hover:bg-[var(--selection)]"
+                      style={{ background: 'var(--raised)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                    >
+                      <ListPlus size={12} />
+                      <span>Queue</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onCancel}
+                      className="h-7 px-2.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1"
+                      style={{ background: 'color-mix(in srgb, var(--danger) 16%, transparent)', color: 'var(--danger)' }}
+                    >
+                      <Square size={10} />
+                      <span>Stop</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onSubmit(false)}
+                  className="h-7 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-semibold shrink-0 transition-transform hover:scale-[1.02]"
+                  style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+                >
+                  <Send size={12} />
+                  <span>Send</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Context Telemetry Footer */}
+        <div className="mt-1.5 px-1 flex items-center justify-between gap-2 text-[10.5px] font-mono-code tabular-nums" style={{ color: 'var(--muted)' }}>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            {ctxWindow > 0 && (
+              <span className="inline-flex items-center gap-1.5">
+                <span>CTX</span>
+                <span className="w-16 h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--raised)' }}>
+                  <span
+                    className="block h-full rounded-full transition-all"
+                    style={{
+                      width: `${ctxPct}%`,
+                      background: ctxPct > 85 ? 'var(--danger)' : ctxPct > 65 ? 'var(--warning)' : 'var(--accent)',
+                    }}
+                  />
+                </span>
+                <span>{ctxPct}% {fmtTokens(ctxUsed)}/{fmtTokens(ctxWindow)}</span>
+                {ctxPct >= 75 && (
+                  <button
+                    type="button"
+                    onClick={onCompact}
+                    className="px-1.5 py-0.2 rounded-full font-sans text-[9.5px] font-semibold"
+                    style={{ background: 'color-mix(in srgb, var(--warning) 20%, transparent)', color: 'var(--warning)' }}
+                  >
+                    Compact
+                  </button>
+                )}
+              </span>
+            )}
+            {cachePct > 0 && <span style={{ color: 'var(--info)' }}>CACHE {cachePct}%</span>}
+            {hasPricing && costUsd && costUsd > 0 ? <span>${costUsd.toFixed(4)}</span> : null}
+            {speedTps && speedTps > 0 ? <span>{speedTps.toFixed(0)} t/s</span> : null}
+          </div>
+          <span className="opacity-75">{stateLabel}</span>
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,912 @@
+import { create } from 'zustand'
+import { callRPC, fetchHealth, fetchProjects, openProject, RPCError } from '../api/client'
+import { initDesktopBridge, openNativeFolderDialog, setDesktopDockBadge } from '../api/desktop'
+import { connectEventsWS } from '../api/events'
+import type {
+  DensityMode,
+  GlassMaterial,
+  GroupDTO,
+  GroupResponseDTO,
+  GUIAgentSnapshotResponse,
+  GUIImageAttachment,
+  GUISnapshotResponse,
+  GUIThemeDTO,
+  GUIThemesResponse,
+  HealthResponse,
+  ProjectSummary,
+  SidebarMode,
+} from '../api/types'
+import {
+  applyDensity,
+  applyMaterial,
+  applyTheme,
+  DEFAULT_MIST_NAVY_THEME,
+  loadSavedDensity,
+  loadSavedMaterial,
+} from '../theme/applyTheme'
+import type { ContextMenuItem } from '../components/shared/ContextMenu'
+
+export interface ConfirmOptions {
+  title: string
+  description?: string
+  confirmLabel?: string
+  cancelLabel?: string
+  tone?: 'danger' | 'warning' | 'accent'
+}
+
+export interface ToastItem {
+  id: string
+  message: string
+  tone: 'info' | 'success' | 'warning' | 'danger'
+}
+
+export interface WorkbenchState {
+  health: HealthResponse | null
+  authRequired: boolean
+  loading: boolean
+  connectionStatus: 'connected' | 'reconnecting' | 'disconnected'
+  projects: ProjectSummary[]
+  activeProjectId: string
+  snapshot: GUISnapshotResponse | null
+  agentSnapshots: Record<string, GUIAgentSnapshotResponse>
+  themes: GUIThemeDTO[]
+  activeTheme: GUIThemeDTO
+  previewTheme: GUIThemeDTO | null
+  density: DensityMode
+  glassMaterial: GlassMaterial
+  isDesktop: boolean
+  desktopPlatform: string
+
+  // Chrome & layout state
+  sidebarOpen: boolean
+  sidebarPanelOpen: boolean
+  sidebarWidth: number
+  sidebarMode: SidebarMode
+  permissionDrawerOpen: boolean
+  commandPaletteOpen: boolean
+  newWorkspaceModalOpen: boolean
+  quickOpenModalOpen: boolean
+  newGroupModalOpen: boolean
+  tasksDrawerOpen: boolean
+  scriptsModalOpen: boolean
+  pendingCitation: { text: string; targetKind: 'agent' | 'group'; nonce: number } | null
+  diffTargetPath: string | null
+  contextMenu: { x: number; y: number; items: ContextMenuItem[] } | null
+  confirmState: ConfirmOptions | null
+  groupList: GroupDTO[]
+  groupRevision: number
+  diffRevision: number
+  inboxRevision: number
+  orchestrationRevision: number
+  settingsRevision: number
+  zenMode: boolean
+  passthroughLock: boolean
+  toasts: ToastItem[]
+
+  // Actions
+  bootstrap: () => Promise<void>
+  selectProject: (projectId: string) => Promise<void>
+  openProjectPath: (path: string) => Promise<boolean>
+  openProjectFolderDialog: () => Promise<boolean>
+  refreshSnapshot: () => Promise<void>
+  refreshAgent: (paneUid: string) => Promise<void>
+  setGlassMaterial: (material: GlassMaterial) => void
+
+  // Chrome setters
+  setSidebarOpen: (open: boolean) => void
+  setSidebarPanelOpen: (open: boolean) => void
+  toggleSidebar: () => void
+  setSidebarWidth: (w: number) => void
+  setSidebarMode: (mode: SidebarMode) => void
+  toggleSidebarMode: (mode: SidebarMode) => void
+  openContextMenu: (x: number, y: number, items: ContextMenuItem[]) => void
+  closeContextMenu: () => void
+  requestConfirm: (opts: ConfirmOptions) => Promise<boolean>
+  resolveConfirm: (ok: boolean) => void
+  openDiffFile: (absPath: string) => Promise<void>
+  clearDiffTargetPath: () => void
+  runCommandInTerminal: (command: string) => Promise<void>
+  closeOtherTabs: (workspaceId: number, keepTabId: number) => Promise<void>
+  setPermissionDrawerOpen: (open: boolean) => void
+  setCommandPaletteOpen: (open: boolean) => void
+  setNewWorkspaceModalOpen: (open: boolean) => void
+  setQuickOpenModalOpen: (open: boolean) => void
+  setNewGroupModalOpen: (open: boolean) => void
+  setTasksDrawerOpen: (open: boolean) => void
+  setScriptsModalOpen: (open: boolean) => void
+  toggleFloatingTerminal: (opts?: { cmd?: string; title?: string }) => Promise<void>
+  closeFloatingTerminal: () => Promise<void>
+  toggleSyncInput: () => Promise<void>
+  balanceLayout: () => Promise<void>
+  breakPane: (target: string) => Promise<void>
+  respawnPane: (target: string) => Promise<void>
+  renameWorkspace: (target: string, title: string) => Promise<void>
+  renameTab: (workspace: string, tab: string, title: string) => Promise<void>
+  renamePane: (target: string, title: string) => Promise<void>
+  saveSession: () => Promise<void>
+  restoreSession: (force?: boolean) => Promise<void>
+  insertCitation: (text: string, targetKind: 'agent' | 'group') => void
+  clearCitation: () => void
+  refreshGroups: () => Promise<void>
+  togglePaneKind: (kind: 'diff' | 'files' | 'group' | 'inbox' | 'config' | 'terminal' | 'agent') => Promise<void>
+  openFileInPane: (path: string, line?: number) => Promise<void>
+  openGroupInPane: (groupId: string) => Promise<void>
+  toggleZenMode: () => void
+  togglePassthroughLock: () => void
+  setDensity: (d: DensityMode) => void
+  setPreviewTheme: (theme: GUIThemeDTO | null) => void
+  setTheme: (name: string) => Promise<void>
+  toast: (message: string, tone?: ToastItem['tone']) => void
+  dismissToast: (id: string) => void
+
+  // Workbench RPC actions
+  switchWorkspace: (workspaceId: number, tabId?: number, paneId?: number) => Promise<void>
+  focusPane: (target: string) => Promise<void>
+  newWorkspace: (opts: { title: string; worktree?: boolean; branch?: string; kind?: string }) => Promise<void>
+  killWorkspace: (workspaceRef: string) => Promise<void>
+  newTab: (kind?: string, agent?: string) => Promise<void>
+  closeTab: (workspaceId: number, tabId: number) => Promise<void>
+  splitPane: (axis: 'horizontal' | 'vertical', kind: string, opts?: { target?: string; agent?: string; title?: string }) => Promise<void>
+  zoomPane: (target?: string, mode?: 'toggle' | 'on' | 'off') => Promise<void>
+  hidePane: (target: string) => Promise<void>
+  showPane: (target: string) => Promise<void>
+  killPane: (target: string) => Promise<void>
+  applyLayoutPreset: (preset: string) => Promise<void>
+  setLayoutRatio: (workspaceId: number, tabId: number, path: string[], ratio: number) => Promise<void>
+  dockPane: (workspaceId: number, tabId: number, sourcePaneUid: string, targetPaneUid: string, position: 'left' | 'right' | 'top' | 'bottom' | 'swap') => Promise<void>
+
+  // Agent & Permission actions
+  sendAgentPrompt: (target: string, prompt: string, opts?: { images?: GUIImageAttachment[]; queue?: boolean; followUp?: boolean; effort?: string }) => Promise<void>
+  agentOp: (target: string, op: string, opts?: { value?: string; providerId?: string; followUp?: boolean }) => Promise<void>
+  approvePermission: (target: string, permissionId: string, decision: 'allow' | 'always' | 'deny' | 'cancel') => Promise<void>
+  sendPTYInput: (target: string, text: string, termTabId?: number) => Promise<void>
+  ptyTabOp: (op: 'new' | 'switch' | 'close' | 'rename', target: string, opts?: { termTabId?: number; title?: string; cmd?: string }) => Promise<void>
+}
+
+let eventsCleanup: (() => void) | null = null
+let snapTimer: number | null = null
+let confirmResolver: ((ok: boolean) => void) | null = null
+const agentTimers = new Map<string, number>()
+
+function loadSavedSidebarWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem('dodo-gui-sidebar-width'))
+    if (Number.isFinite(raw) && raw >= 180 && raw <= 420) return raw
+  } catch {
+    // ignore
+  }
+  return 264
+}
+
+function normalizeSnapshot(snap: GUISnapshotResponse): GUISnapshotResponse {
+  return {
+    ...snap,
+    workspaces: (snap.workspaces || []).map((ws) => ({
+      ...ws,
+      tabs: (ws.tabs || []).map((tab) => ({
+        ...tab,
+        hiddenIds: tab.hiddenIds || [],
+        panes: (tab.panes || []).map((p) => ({
+          ...p,
+          terminalTabs: p.terminalTabs || [],
+        })),
+      })),
+    })),
+    groups: snap.groups || [],
+    permissions: snap.permissions || [],
+    ports: snap.ports || [],
+    launchTools: snap.launchTools || [],
+  }
+}
+
+function normalizeAgentSnapshot(ag: GUIAgentSnapshotResponse): GUIAgentSnapshotResponse {
+  return {
+    ...ag,
+    items: ag.items || [],
+    plan: ag.plan || [],
+    permissions: ag.permissions || [],
+    queued: ag.queued || [],
+    availableModels: ag.availableModels || [],
+    availableAgents: ag.availableAgents || [],
+    slashCommands: ag.slashCommands || [],
+  }
+}
+
+function encodeBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text)
+  let bin = ''
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
+  return btoa(bin)
+}
+
+export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
+  const scheduleSnapshotRefresh = (delayMs = 80) => {
+    if (snapTimer !== null) return
+    snapTimer = window.setTimeout(() => {
+      snapTimer = null
+      void get().refreshSnapshot()
+    }, delayMs)
+  }
+
+  const scheduleAgentRefresh = (paneUid: string, delayMs = 45) => {
+    if (!paneUid || agentTimers.has(paneUid)) return
+    const id = window.setTimeout(() => {
+      agentTimers.delete(paneUid)
+      void get().refreshAgent(paneUid)
+    }, delayMs)
+    agentTimers.set(paneUid, id)
+  }
+
+  const attachEvents = (projectId: string) => {
+    if (eventsCleanup) {
+      eventsCleanup()
+      eventsCleanup = null
+    }
+    if (!projectId) return
+    eventsCleanup = connectEventsWS({
+      projectId,
+      onStatus: (status) => set({ connectionStatus: status }),
+      onMessage: (msg) => {
+        if (msg.type === 'projects') {
+          set({ projects: msg.projects })
+          return
+        }
+        if (msg.type === 'event') {
+          const ev = msg.event
+          if (ev.type === 'agent.updated' && ev.paneUid) {
+            scheduleAgentRefresh(ev.paneUid, 45)
+            return
+          }
+          if (ev.type === 'agent.permission' || ev.type === 'agent.turn_finished' || ev.type === 'agent.error') {
+            if (ev.paneUid) void get().refreshAgent(ev.paneUid)
+            if (ev.type === 'agent.turn_finished') {
+              set((s) => ({ diffRevision: s.diffRevision + 1 }))
+            }
+            scheduleSnapshotRefresh(40)
+            return
+          }
+          if (ev.type === 'diff.updated') {
+            set((s) => ({ diffRevision: s.diffRevision + 1 }))
+            scheduleSnapshotRefresh(80)
+            return
+          }
+          if (ev.type.startsWith('group.')) {
+            set((s) => ({ groupRevision: s.groupRevision + 1 }))
+            void get().refreshGroups()
+            scheduleSnapshotRefresh(80)
+            return
+          }
+          if (ev.type.startsWith('inbox.')) {
+            set((s) => ({ inboxRevision: s.inboxRevision + 1 }))
+            scheduleSnapshotRefresh(60)
+            return
+          }
+          if (ev.type.startsWith('orchestration.')) {
+            set((s) => ({ orchestrationRevision: s.orchestrationRevision + 1 }))
+            scheduleSnapshotRefresh(80)
+            return
+          }
+          if (ev.type === 'settings.changed') {
+            set((s) => ({ settingsRevision: s.settingsRevision + 1 }))
+            scheduleSnapshotRefresh(80)
+            return
+          }
+          if (ev.type === 'theme.changed') {
+            const pId = get().activeProjectId
+            if (pId) {
+              void callRPC<GUIThemesResponse>(pId, 'gui.themes').then((res) => {
+                const found = res.themes.find((t) => t.name === res.activeName) || get().activeTheme
+                set({ themes: res.themes, activeTheme: found })
+                if (!get().previewTheme) applyTheme(found)
+              }).catch(() => {})
+            }
+            return
+          }
+          if (ev.type !== 'pane.output') {
+            scheduleSnapshotRefresh(80)
+          }
+        }
+      },
+    })
+  }
+
+  const loadProjectData = async (projectId: string) => {
+    const [rawSnap, themesRes] = await Promise.all([
+      callRPC<GUISnapshotResponse>(projectId, 'gui.snapshot'),
+      callRPC<GUIThemesResponse>(projectId, 'gui.themes'),
+    ])
+    const snap = normalizeSnapshot(rawSnap)
+    const resolvedTheme =
+      themesRes.themes.find((t) => t.name.toLowerCase() === themesRes.activeName.toLowerCase()) ||
+      themesRes.themes[0] ||
+      DEFAULT_MIST_NAVY_THEME
+    applyTheme(resolvedTheme)
+    setDesktopDockBadge((snap.permissions?.length || 0) + (snap.unreadInbox || 0))
+    set({
+      activeProjectId: projectId,
+      snapshot: snap,
+      themes: themesRes.themes,
+      activeTheme: resolvedTheme,
+      previewTheme: null,
+      loading: false,
+      agentSnapshots: {},
+    })
+    // Preload active agent panes so they render instantly.
+    for (const ws of snap.workspaces) {
+      if (!ws.active) continue
+      for (const tab of ws.tabs) {
+        if (!tab.active) continue
+        for (const p of tab.panes) {
+          if (p.kind === 'agent' && !p.hidden) {
+            void get().refreshAgent(p.uid)
+          }
+        }
+      }
+    }
+    attachEvents(projectId)
+  }
+
+  const runAction = async (action: string, payload?: unknown, refresh = true) => {
+    const pId = get().activeProjectId
+    if (!pId) return
+    try {
+      await callRPC(pId, action, payload)
+      if (refresh) await get().refreshSnapshot()
+    } catch (err) {
+      get().toast(err instanceof Error ? err.message : String(err), 'danger')
+    }
+  }
+
+  return {
+    health: null,
+    authRequired: false,
+    loading: true,
+    connectionStatus: 'disconnected',
+    projects: [],
+    activeProjectId: '',
+    snapshot: null,
+    agentSnapshots: {},
+    themes: [DEFAULT_MIST_NAVY_THEME],
+    activeTheme: DEFAULT_MIST_NAVY_THEME,
+    previewTheme: null,
+    density: loadSavedDensity(),
+    glassMaterial: loadSavedMaterial(false),
+    isDesktop: false,
+    desktopPlatform: 'web',
+
+    sidebarOpen: true,
+    sidebarPanelOpen: true,
+    sidebarWidth: loadSavedSidebarWidth(),
+    sidebarMode: 'spaces',
+    permissionDrawerOpen: false,
+    commandPaletteOpen: false,
+    newWorkspaceModalOpen: false,
+    quickOpenModalOpen: false,
+    newGroupModalOpen: false,
+    tasksDrawerOpen: false,
+    scriptsModalOpen: false,
+    pendingCitation: null,
+    diffTargetPath: null,
+    contextMenu: null,
+    confirmState: null,
+    groupList: [],
+    groupRevision: 0,
+    diffRevision: 0,
+    inboxRevision: 0,
+    orchestrationRevision: 0,
+    settingsRevision: 0,
+    zenMode: false,
+    passthroughLock: false,
+    toasts: [],
+
+    bootstrap: async () => {
+      const desktopCfg = await initDesktopBridge()
+      const density = loadSavedDensity()
+      const material = loadSavedMaterial(desktopCfg.isDesktop)
+      applyDensity(density)
+      applyMaterial(material)
+      applyTheme(DEFAULT_MIST_NAVY_THEME)
+      set({
+        density,
+        glassMaterial: material,
+        isDesktop: desktopCfg.isDesktop,
+        desktopPlatform: desktopCfg.platform,
+        loading: true,
+        authRequired: false,
+      })
+      try {
+        const [health, projects] = await Promise.all([fetchHealth(), fetchProjects()])
+        set({ health, projects })
+        const chosen =
+          (health.defaultProjectId && projects.find((p) => p.id === health.defaultProjectId && p.running)?.id) ||
+          projects.find((p) => p.running)?.id ||
+          health.defaultProjectId ||
+          ''
+        if (chosen) {
+          await loadProjectData(chosen)
+        } else {
+          set({ loading: false })
+        }
+      } catch (err) {
+        if (err instanceof RPCError && err.status === 401) {
+          set({ authRequired: true, loading: false })
+          return
+        }
+        set({ loading: false })
+        get().toast(err instanceof Error ? err.message : 'Failed to connect to Sheep', 'danger')
+      }
+    },
+
+    selectProject: async (projectId) => {
+      if (!projectId || projectId === get().activeProjectId) return
+      set({ loading: true })
+      try {
+        await loadProjectData(projectId)
+      } catch (err) {
+        set({ loading: false })
+        get().toast(err instanceof Error ? err.message : 'Failed to switch project', 'danger')
+      }
+    },
+
+    openProjectPath: async (rawPath) => {
+      try {
+        const proj = await openProject(rawPath)
+        const list = await fetchProjects()
+        set({ projects: list })
+        await loadProjectData(proj.id)
+        get().toast(`Opened ${proj.name}`, 'success')
+        return true
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Failed to open project', 'danger')
+        return false
+      }
+    },
+
+    openProjectFolderDialog: async () => {
+      const picked = await openNativeFolderDialog()
+      if (!picked) return false
+      return get().openProjectPath(picked)
+    },
+
+    setGlassMaterial: (material) => {
+      applyMaterial(material)
+      set({ glassMaterial: material })
+    },
+
+    refreshSnapshot: async () => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        const snap = await callRPC<GUISnapshotResponse>(pId, 'gui.snapshot')
+        const norm = normalizeSnapshot(snap)
+        setDesktopDockBadge((norm.permissions?.length || 0) + (norm.unreadInbox || 0))
+        set({ snapshot: norm })
+      } catch (err) {
+        if (err instanceof RPCError && err.status === 401) {
+          set({ authRequired: true })
+        }
+      }
+    },
+
+    refreshAgent: async (paneUid) => {
+      const pId = get().activeProjectId
+      if (!pId || !paneUid) return
+      try {
+        const ag = await callRPC<GUIAgentSnapshotResponse>(pId, 'gui.agent.snapshot', { target: paneUid })
+        set((s) => ({
+          agentSnapshots: { ...s.agentSnapshots, [paneUid]: normalizeAgentSnapshot(ag) },
+        }))
+      } catch {
+        // pane might have closed
+      }
+    },
+
+    setSidebarOpen: (open) => set({ sidebarOpen: open, sidebarPanelOpen: open }),
+    setSidebarPanelOpen: (open) => set({ sidebarPanelOpen: open, sidebarOpen: open }),
+    toggleSidebar: () =>
+      set((s) => {
+        const next = !s.sidebarPanelOpen
+        return { sidebarPanelOpen: next, sidebarOpen: next }
+      }),
+    setSidebarWidth: (w) => {
+      const clamped = Math.max(200, Math.min(440, Math.round(w)))
+      set({ sidebarWidth: clamped })
+      try {
+        localStorage.setItem('dodo-gui-sidebar-width', String(clamped))
+      } catch {
+        // ignore
+      }
+    },
+    setSidebarMode: (mode) => set({ sidebarMode: mode, sidebarPanelOpen: true, sidebarOpen: true }),
+    toggleSidebarMode: (mode) =>
+      set((s) => {
+        if (s.sidebarMode === mode && s.sidebarPanelOpen) {
+          return { sidebarPanelOpen: false, sidebarOpen: false }
+        }
+        return { sidebarMode: mode, sidebarPanelOpen: true, sidebarOpen: true }
+      }),
+    openContextMenu: (x, y, items) => set({ contextMenu: { x, y, items } }),
+    closeContextMenu: () => set({ contextMenu: null }),
+    requestConfirm: (opts) => {
+      if (confirmResolver) {
+        confirmResolver(false)
+        confirmResolver = null
+      }
+      return new Promise<boolean>((resolve) => {
+        confirmResolver = resolve
+        set({ confirmState: opts })
+      })
+    },
+    resolveConfirm: (ok) => {
+      const fn = confirmResolver
+      confirmResolver = null
+      set({ confirmState: null })
+      if (fn) fn(ok)
+    },
+    openDiffFile: async (absPath) => {
+      set({ diffTargetPath: absPath })
+      const snap = get().snapshot
+      const ws = snap?.workspaces.find((w) => w.active) || snap?.workspaces[0]
+      const tab = ws?.tabs.find((t) => t.active) || ws?.tabs[0]
+      const existing = tab?.panes.find((p) => p.kind === 'diff' && !p.hidden)
+      if (existing) {
+        await get().focusPane(existing.uid)
+      } else {
+        await get().togglePaneKind('diff')
+      }
+    },
+    clearDiffTargetPath: () => set({ diffTargetPath: null }),
+    runCommandInTerminal: async (command) => {
+      const trimmed = command.trim()
+      if (!trimmed) return
+      const snap = get().snapshot
+      const ws = snap?.workspaces.find((w) => w.active) || snap?.workspaces[0]
+      const tab = ws?.tabs.find((t) => t.active) || ws?.tabs[0]
+      const termPane = tab?.panes.find((p) => p.kind === 'terminal' && !p.hidden)
+      if (termPane) {
+        await get().focusPane(termPane.uid)
+        await get().sendPTYInput(termPane.uid, `${trimmed}\r`, termPane.activeTermTabId)
+        get().toast('Sent command to terminal', 'success')
+        return
+      }
+      await get().toggleFloatingTerminal()
+      const freshWS = get().snapshot?.workspaces.find((w) => w.active) || get().snapshot?.workspaces[0]
+      if (freshWS?.floating?.paneUid) {
+        window.setTimeout(() => {
+          void get().sendPTYInput(freshWS.floating!.paneUid, `${trimmed}\r`, freshWS.floating!.activeTermTabId)
+        }, 250)
+        get().toast('Sent command to floating terminal', 'success')
+      }
+    },
+    closeOtherTabs: async (workspaceId, keepTabId) => {
+      const ws = get().snapshot?.workspaces.find((w) => w.id === workspaceId)
+      if (!ws) return
+      const others = ws.tabs.filter((t) => t.id !== keepTabId)
+      for (const tab of others) {
+        await get().closeTab(workspaceId, tab.id)
+      }
+    },
+    setPermissionDrawerOpen: (open) => set({ permissionDrawerOpen: open }),
+    setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
+    setNewWorkspaceModalOpen: (open) => set({ newWorkspaceModalOpen: open }),
+    setQuickOpenModalOpen: (open) => set({ quickOpenModalOpen: open }),
+    setNewGroupModalOpen: (open) => set({ newGroupModalOpen: open }),
+    setTasksDrawerOpen: (open) => set({ tasksDrawerOpen: open }),
+    setScriptsModalOpen: (open) => set({ scriptsModalOpen: open }),
+    toggleFloatingTerminal: async (opts) => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        await callRPC(pId, 'mux.popup', {
+          toggle: true,
+          cmd: opts?.cmd || undefined,
+          title: opts?.title || undefined,
+        })
+        await get().refreshSnapshot()
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Failed to toggle floating terminal', 'danger')
+      }
+    },
+    closeFloatingTerminal: async () => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        await callRPC(pId, 'mux.popup', { close: true })
+        await get().refreshSnapshot()
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Failed to close floating terminal', 'danger')
+      }
+    },
+    toggleSyncInput: async () => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        const res = await callRPC<{ syncInput: boolean }>(pId, 'mux.sync_input', { mode: 'toggle' })
+        await get().refreshSnapshot()
+        get().toast(res.syncInput ? 'Sync Input ENABLED (broadcasting to visible terminals)' : 'Sync Input disabled', res.syncInput ? 'warning' : 'info')
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Failed to toggle Sync Input', 'danger')
+      }
+    },
+    balanceLayout: async () => {
+      await runAction('mux.balance_layout', {})
+    },
+    breakPane: async (target) => {
+      await runAction('mux.break_pane', { target })
+    },
+    respawnPane: async (target) => {
+      await runAction('mux.respawn_pane', { target, force: true })
+    },
+    renameWorkspace: async (target, title) => {
+      if (!title.trim()) return
+      await runAction('mux.rename_workspace', { target, workspace: target, title: title.trim() })
+    },
+    renameTab: async (workspace, tab, title) => {
+      if (!title.trim()) return
+      await runAction('mux.rename_tab', { workspace, tab, title: title.trim() })
+    },
+    renamePane: async (target, title) => {
+      if (!title.trim()) return
+      await runAction('mux.rename_pane', { target, title: title.trim() })
+    },
+    saveSession: async () => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        const res = await callRPC<{ workspaces: number; tabs: number; panes: number }>(pId, 'mux.save_session', {})
+        get().toast(`Session saved (${res.workspaces} ws, ${res.tabs} tabs, ${res.panes} panes)`, 'success')
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Failed to save session', 'danger')
+      }
+    },
+    restoreSession: async (force = false) => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        const res = await callRPC<{ workspaces: number; tabs: number; panes: number }>(pId, 'mux.restore_session', { force })
+        await get().refreshSnapshot()
+        get().toast(`Session restored (${res.workspaces} ws, ${res.tabs} tabs, ${res.panes} panes)`, 'success')
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Failed to restore session', 'danger')
+      }
+    },
+    insertCitation: (text, targetKind) => {
+      set({ pendingCitation: { text, targetKind, nonce: Date.now() } })
+      void get().togglePaneKind(targetKind === 'group' ? 'group' : 'agent').catch(() => {})
+      get().toast(`Inserted ${text} into ${targetKind === 'group' ? 'Group' : 'Agent'}`, 'success')
+    },
+    clearCitation: () => set({ pendingCitation: null }),
+    refreshGroups: async () => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        const res = await callRPC<GroupResponseDTO>(pId, 'mux.group', {
+          op: 'group.list',
+          includeArchived: true,
+        })
+        set({ groupList: res.groups || [] })
+      } catch {
+        // group engine may not be initialized yet
+      }
+    },
+    togglePaneKind: async (kind) => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        await callRPC(pId, 'mux.toggle', { kind })
+        await get().refreshSnapshot()
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : `Failed to toggle ${kind}`, 'danger')
+      }
+    },
+    openFileInPane: async (path, line) => {
+      const pId = get().activeProjectId
+      if (!pId || !path) return
+      try {
+        await callRPC(pId, 'mux.open', { path, line: line || 0 })
+        await get().refreshSnapshot()
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : `Failed to open ${path}`, 'danger')
+      }
+    },
+    openGroupInPane: async (groupId) => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        await callRPC(pId, 'gui.group.set_pane', { groupId, open: true })
+        await get().refreshSnapshot()
+        set((s) => ({ groupRevision: s.groupRevision + 1 }))
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Failed to open group', 'danger')
+      }
+    },
+    toggleZenMode: () => set((s) => ({ zenMode: !s.zenMode })),
+    togglePassthroughLock: () =>
+      set((s) => {
+        const next = !s.passthroughLock
+        get().toast(next ? 'Terminal passthrough locked (keys go straight to PTY)' : 'Global shortcuts unlocked', 'info')
+        return { passthroughLock: next }
+      }),
+
+    setDensity: (d) => {
+      applyDensity(d)
+      set({ density: d })
+    },
+
+    setPreviewTheme: (theme) => {
+      set({ previewTheme: theme })
+      applyTheme(theme || get().activeTheme)
+    },
+
+    setTheme: async (name) => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        const res = await callRPC<GUIThemesResponse>(pId, 'gui.set_theme', { name })
+        const found = res.themes.find((t) => t.name.toLowerCase() === res.activeName.toLowerCase()) || get().activeTheme
+        applyTheme(found)
+        set({ themes: res.themes, activeTheme: found, previewTheme: null })
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Failed to switch theme', 'danger')
+      }
+    },
+
+    toast: (message, tone = 'info') => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+      set((s) => ({ toasts: [...s.toasts.slice(-4), { id, message, tone }] }))
+      window.setTimeout(() => get().dismissToast(id), 3800)
+    },
+    dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+
+    switchWorkspace: async (workspaceId, tabId, paneId) => {
+      await runAction('gui.switch_workspace', { workspaceId, tabId: tabId || 0, paneId: paneId || 0 })
+    },
+
+    focusPane: async (target) => {
+      await runAction('mux.focus', { target })
+    },
+
+    newWorkspace: async ({ title, worktree, branch, kind }) => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        await callRPC(pId, 'mux.new_workspace', {
+          title: title.trim() || undefined,
+          worktree: worktree ? branch?.trim() || title.trim() || 'task' : undefined,
+          kind: kind || 'agent',
+        })
+        await get().refreshSnapshot()
+        get().toast(worktree ? 'Created isolated worktree workspace' : 'Created workspace', 'success')
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Failed to create workspace', 'danger')
+      }
+    },
+
+    killWorkspace: async (workspaceRef) => {
+      await runAction('mux.kill_workspace', { target: workspaceRef })
+    },
+
+    newTab: async (kind, agent) => {
+      await runAction('mux.new_tab', { kind: kind || (agent ? 'terminal' : 'agent'), agent: agent || undefined })
+    },
+
+    closeTab: async (workspaceId, tabId) => {
+      await runAction('mux.kill_tab', { workspace: `w${workspaceId}`, tabId })
+    },
+
+    splitPane: async (axis, kind, opts) => {
+      await runAction('mux.split', {
+        axis,
+        kind,
+        target: opts?.target || undefined,
+        agent: opts?.agent || undefined,
+        title: opts?.title || undefined,
+      })
+    },
+
+    zoomPane: async (target, mode = 'toggle') => {
+      await runAction('mux.zoom', { target: target || undefined, mode })
+    },
+
+    hidePane: async (target) => {
+      await runAction('mux.hide', { target })
+    },
+
+    showPane: async (target) => {
+      await runAction('mux.show', { target })
+    },
+
+    killPane: async (target) => {
+      await runAction('mux.kill_pane', { target })
+    },
+
+    applyLayoutPreset: async (preset) => {
+      await runAction('mux.layout', { preset })
+    },
+
+    setLayoutRatio: async (workspaceId, tabId, path, ratio) => {
+      await runAction('gui.layout.set_ratio', { workspaceId, tabId, path, ratio }, true)
+    },
+
+    dockPane: async (workspaceId, tabId, sourcePaneUid, targetPaneUid, position) => {
+      await runAction('gui.layout.dock', { workspaceId, tabId, sourcePaneUid, targetPaneUid, position }, true)
+    },
+
+    sendAgentPrompt: async (target, prompt, opts) => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        await callRPC(pId, 'gui.agent.send', {
+          target,
+          prompt,
+          images: opts?.images,
+          queue: opts?.queue,
+          followUp: opts?.followUp,
+          effort: opts?.effort,
+        })
+        await get().refreshAgent(target)
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Failed to send prompt', 'danger')
+      }
+    },
+
+    agentOp: async (target, op, opts) => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        await callRPC(pId, 'mux.agent', {
+          target,
+          op,
+          value: opts?.value,
+          providerId: opts?.providerId,
+          followUp: opts?.followUp,
+        })
+        await Promise.all([get().refreshAgent(target), get().refreshSnapshot()])
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : `Agent ${op} failed`, 'danger')
+      }
+    },
+
+    approvePermission: async (target, permissionId, decision) => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        await callRPC(pId, 'mux.approve', { target, permissionId, decision })
+        await Promise.all([get().refreshAgent(target), get().refreshSnapshot()])
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Approval failed', 'danger')
+      }
+    },
+
+    sendPTYInput: async (target, text, termTabId) => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        await callRPC(pId, 'gui.pty_input', {
+          target,
+          termTabId: termTabId || 0,
+          dataBase64: encodeBase64(text),
+        })
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : 'Failed to send input', 'danger')
+      }
+    },
+
+    ptyTabOp: async (op, target, opts) => {
+      const pId = get().activeProjectId
+      if (!pId) return
+      try {
+        await callRPC(pId, 'gui.pty_tab', {
+          op,
+          target,
+          termTabId: opts?.termTabId || 0,
+          title: opts?.title,
+          cmd: opts?.cmd,
+        })
+        await get().refreshSnapshot()
+      } catch (err) {
+        get().toast(err instanceof Error ? err.message : `Terminal tab ${op} failed`, 'danger')
+      }
+    },
+  }
+})

@@ -1,0 +1,94 @@
+{
+  "activityIcons": "auto",
+  "mouseCapture": true,
+  "terminalScrollback": 10000,
+  "theme": {
+    "name": "dodo"
+  },
+  "extraPaths": [],
+  "tools": {},
+  "worktree": {
+    "copyFiles": [
+      ".env",
+      ".env.local"
+    ],
+    "setup": [],
+    "teardown": [],
+    "setupTimeoutSec": 300,
+    "teardownTimeoutSec": 60
+  },
+  "scripts": {
+    "test": "go test ./...",
+    "dev": {
+      "cmd": "npm run dev",
+      "mode": "service",
+      "title": "dev-server"
+    }
+  },
+  "agentReview": {
+    "autoSaveOnReject": true,
+    "autoAttachContext": true,
+    "defaultViewMode": "unified"
+  },
+  "groupPresets": {
+    "review-council": {
+      "description": "Independent code review council",
+      "topic": "Independent multi-agent code review",
+      "policy": {
+        "dispatchMode": "independent",
+        "maxAgentHops": 2,
+        "maxDispatchesPerRound": 12,
+        "maxParallelAgents": 3,
+        "roundTimeoutSec": 600,
+        "requireMention": true
+      },
+      "members": [
+        { "agent": "codex", "alias": "codex", "role": "Reviewer (regressions)", "hidden": true },
+        { "agent": "claude", "alias": "claude", "role": "Reviewer (tests)", "hidden": true },
+        { "agent": "dodo", "alias": "dodo", "role": "Summarizer", "hidden": true }
+      ]
+    }
+  },
+  "nativeAgent": {
+    "defaultProvider": "my-api",
+    "defaultModel": "model-a",
+    "subagentProvider": "",
+    "subagentModel": "",
+    "defaultMode": "auto",
+    "reasoningEffort": "medium",
+    "maxStepsPerTurn": 0,
+    "maxCostUSDPerTurn": 0,
+    "autoCompact": true,
+    "compactionThreshold": 0.80,
+    "enableRepoMap": true,
+    "sandboxCommands": false,
+    "sensitiveFilePolicy": "confirm",
+    "requireCommandPermission": false,
+    "permissionTimeoutSec": 0,
+    "ui": {
+      "thinkingDisplay": "stream_collapse",
+      "showToolArgs": true,
+      "showTimestamps": true,
+      "showTokenSpeed": false
+    },
+    "skills": {
+      "disabled": []
+    },
+    "mcpServers": {},
+    "providers": {
+      "my-api": {
+        "kind": "openai-chat",
+        "baseURL": "https://example.com/v1",
+        "apiKeyEnv": "MY_API_KEY",
+        "models": [
+          {
+            "id": "model-a"
+          },
+          {
+            "id": "model-b"
+          }
+        ]
+      }
+    }
+  }
+}

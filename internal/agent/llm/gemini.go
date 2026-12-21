@@ -1,0 +1,606 @@
+package llm
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"dodo/internal/config"
+)
+
+type GeminiProvider struct {
+	*baseHTTPClient
+}
+
+func NewGeminiProvider(id string, cfg config.LLMProviderConfig, apiKey, proxyURL string) (*GeminiProvider, error) {
+	base, err := newBaseHTTPClient(id, cfg, apiKey, proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	return &GeminiProvider{baseHTTPClient: base}, nil
+}
+
+func (p *GeminiProvider) ID() string   { return p.id }
+func (p *GeminiProvider) Kind() string { return "gemini" }
+
+func (p *GeminiProvider) Capabilities() ProviderCapabilities {
+	return ProviderCapabilities{
+		SupportsPromptCache: true,
+		SupportsThinking:    true,
+		SupportsTools:       true,
+		SupportsAffinity:    false,
+	}
+}
+
+func (p *GeminiProvider) Stream(ctx context.Context, req StreamRequest, onEvent func(StreamEvent)) (Usage, string, error) {
+	if p.apiKey == "" && !p.hasCustomHeader("x-goog-api-key", "authorization") {
+		return Usage{}, "", &APIError{Provider: p.id, StatusCode: 401, Message: "missing Gemini API key", Kind: ErrAuth}
+	}
+	req = ApplyCachePolicy("gemini", req)
+	modelInfo := ResolveModelInfo(req.Model, p.cfgSnapshot())
+
+	maxOut := req.MaxOutputTokens
+	if maxOut <= 0 {
+		maxOut = modelInfo.MaxOutputTokens
+	}
+	if maxOut <= 0 {
+		maxOut = 8192
+	}
+
+	genCfg := map[string]any{
+		"maxOutputTokens": maxOut,
+	}
+	if req.Temperature != nil {
+		genCfg["temperature"] = *req.Temperature
+	}
+	if tc := geminiThinkingConfigWithMaxOut(req.Model, req.ReasoningEffort, modelInfo.SupportsThinking, maxOut); len(tc) > 0 {
+		genCfg["thinkingConfig"] = tc
+	}
+
+	payload := map[string]any{
+		"contents":         encodeGeminiContentsForModel(req.Messages, req.Model),
+		"generationConfig": genCfg,
+	}
+	var sysParts []map[string]any
+	for _, s := range req.SystemSections {
+		if strings.TrimSpace(s.Text) != "" {
+			sysParts = append(sysParts, map[string]any{"text": s.Text})
+		}
+	}
+	if len(sysParts) > 0 {
+		payload["systemInstruction"] = map[string]any{"parts": sysParts}
+	}
+	if len(req.Tools) > 0 {
+		payload["tools"] = []map[string]any{
+			{"functionDeclarations": encodeGeminiTools(req.Tools)},
+		}
+	}
+
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return Usage{}, "", err
+	}
+
+	modelPath := strings.TrimPrefix(strings.TrimSpace(req.Model), "models/")
+	endpoint := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse", p.baseURL, url.PathEscape(modelPath))
+
+	resp, err := p.doWithRetry(ctx, func() (*http.Request, error) {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Accept", "text/event-stream")
+		// Pass API key via header rather than URL query so it never appears in logs/proxies.
+		if p.apiKey != "" {
+			httpReq.Header.Set("x-goog-api-key", p.apiKey)
+		}
+		return httpReq, nil
+	}, func(status int, raw []byte, hdr http.Header) *APIError {
+		var env struct {
+			Error struct {
+				Code    int    `json:"code"`
+				Status  string `json:"status"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		msg := string(raw)
+		code := ""
+		if json.Unmarshal(raw, &env) == nil && env.Error.Message != "" {
+			msg = env.Error.Message
+			code = env.Error.Status
+		}
+		return classifyProviderError(p.id, status, code, msg, parseRetryAfter(hdr), p.secrets()...)
+	})
+	if err != nil {
+		return Usage{}, "", err
+	}
+	defer resp.Body.Close()
+
+	var usage Usage
+	stopReason := "end_turn"
+	callSeq := 0
+	callPrefix := newGeminiCallPrefix()
+	hasToolCalls := false
+	sawFinish := false
+	malformedToolReason := ""
+
+	var thinkBuf strings.Builder
+	flushThinking := func() {
+		if thinkBuf.Len() == 0 {
+			return
+		}
+		txt := thinkBuf.String()
+		thinkBuf.Reset()
+		if onEvent != nil {
+			blk := ContentPart{Type: "thinking", Text: txt}
+			onEvent(StreamEvent{Kind: EventThinkingBlockDone, Block: &blk})
+		}
+	}
+
+	err = scanSSE(ctx, resp.Body, func(ev sseEvent) error {
+		data := strings.TrimSpace(ev.Data)
+		if data == "" || data == "[DONE]" {
+			return nil
+		}
+		var chunk struct {
+			Candidates []struct {
+				Content struct {
+					Parts []struct {
+						Text             string `json:"text"`
+						Thought          bool   `json:"thought"`
+						ThoughtSignature string `json:"thoughtSignature"`
+						FunctionCall     *struct {
+							ID   string          `json:"id"`
+							Name string          `json:"name"`
+							Args json.RawMessage `json:"args"`
+						} `json:"functionCall"`
+					} `json:"parts"`
+				} `json:"content"`
+				FinishReason string `json:"finishReason"`
+			} `json:"candidates"`
+			PromptFeedback *struct {
+				BlockReason string `json:"blockReason"`
+			} `json:"promptFeedback"`
+			UsageMetadata *struct {
+				PromptTokenCount        int `json:"promptTokenCount"`
+				CandidatesTokenCount    int `json:"candidatesTokenCount"`
+				CachedContentTokenCount int `json:"cachedContentTokenCount"`
+				ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
+			} `json:"usageMetadata"`
+			Error *struct {
+				Code    int    `json:"code"`
+				Status  string `json:"status"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal([]byte(data), &chunk) != nil {
+			return nil
+		}
+		if chunk.Error != nil && (chunk.Error.Message != "" || chunk.Error.Status != "") {
+			msg := chunk.Error.Message
+			if msg == "" {
+				msg = chunk.Error.Status
+			}
+			return classifyProviderError(p.id, chunk.Error.Code, chunk.Error.Status, msg, 0, p.secrets()...)
+		}
+		if chunk.PromptFeedback != nil && chunk.PromptFeedback.BlockReason != "" && len(chunk.Candidates) == 0 {
+			sawFinish = true
+			stopReason = "refusal"
+		}
+		if chunk.UsageMetadata != nil {
+			touchStreamProgress(resp.Body)
+			cached := chunk.UsageMetadata.CachedContentTokenCount
+			usage.CacheReadTokens = cached
+			usage.InputTokens = max(0, chunk.UsageMetadata.PromptTokenCount-cached)
+			// Thinking tokens are billed as output but reported separately.
+			usage.OutputTokens = chunk.UsageMetadata.CandidatesTokenCount + chunk.UsageMetadata.ThoughtsTokenCount
+			usage.ReasoningTokens = chunk.UsageMetadata.ThoughtsTokenCount
+		}
+		for _, cand := range chunk.Candidates {
+			for _, part := range cand.Content.Parts {
+				if part.FunctionCall != nil {
+					touchStreamProgress(resp.Body)
+					flushThinking()
+					hasToolCalls = true
+					callSeq++
+					callID := part.FunctionCall.ID
+					if callID == "" {
+						// Unique across Stream calls so history never holds duplicate IDs.
+						callID = fmt.Sprintf("%s_%d", callPrefix, callSeq)
+					}
+					if onEvent != nil {
+						// The thoughtSignature belongs to this functionCall part and
+						// must be replayed on it (see encodeGeminiContents).
+						onEvent(StreamEvent{Kind: EventToolCallStart, ToolCallID: callID, ToolName: part.FunctionCall.Name, Signature: part.ThoughtSignature})
+						onEvent(toolCallDoneEvent(callID, part.FunctionCall.Name, string(part.FunctionCall.Args), part.ThoughtSignature))
+					}
+					continue
+				}
+				if part.Thought {
+					if part.Text != "" {
+						touchStreamProgress(resp.Body)
+						if thinkBuf.Len() == 0 && onEvent != nil {
+							onEvent(StreamEvent{Kind: EventThinkingStart})
+						}
+						thinkBuf.WriteString(part.Text)
+						if onEvent != nil {
+							onEvent(StreamEvent{Kind: EventThinkingDelta, Text: part.Text})
+						}
+					}
+					continue
+				}
+				if part.Text != "" {
+					touchStreamProgress(resp.Body)
+					flushThinking()
+					if onEvent != nil {
+						onEvent(StreamEvent{Kind: EventTextDelta, Text: part.Text, Signature: part.ThoughtSignature})
+					}
+				} else if part.ThoughtSignature != "" && onEvent != nil {
+					onEvent(StreamEvent{Kind: EventTextDelta, Signature: part.ThoughtSignature})
+				}
+			}
+			if cand.FinishReason != "" {
+				touchStreamProgress(resp.Body)
+				sawFinish = true
+			}
+			switch cand.FinishReason {
+			case "MAX_TOKENS":
+				stopReason = "max_tokens"
+			case "SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII":
+				stopReason = "refusal"
+			case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL":
+				malformedToolReason = cand.FinishReason
+			}
+		}
+		return nil
+	})
+	usage.EstimatedCostNano = EstimateCostNano(usage, modelInfo)
+	if err != nil {
+		return usage, stopReason, err
+	}
+	flushThinking()
+	if !sawFinish {
+		return usage, stopReason, newTruncatedError(p.id, "missing finishReason")
+	}
+	if malformedToolReason != "" && !hasToolCalls {
+		return usage, stopReason, &APIError{
+			Provider: p.id,
+			Code:     malformedToolReason,
+			Message:  "Gemini returned " + malformedToolReason,
+			Kind:     ErrStreamTruncated,
+		}
+	}
+	if hasToolCalls && stopReason == "end_turn" {
+		stopReason = "tool_use"
+	}
+	if onEvent != nil {
+		uCopy := usage
+		onEvent(StreamEvent{Kind: EventUsage, Usage: &uCopy})
+		onEvent(StreamEvent{Kind: EventDone, StopReason: stopReason, Usage: &uCopy})
+	}
+	return usage, stopReason, nil
+}
+
+func isGemini3Model(model string) bool {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndex(lower, "/"); i >= 0 {
+		lower = lower[i+1:]
+	}
+	return strings.HasPrefix(lower, "gemini-3")
+}
+
+func encodeGeminiContents(msgs []Message) []map[string]any {
+	return encodeGeminiContentsForModel(msgs, "")
+}
+
+func encodeGeminiContentsForModel(msgs []Message, model string) []map[string]any {
+	var out []map[string]any
+	gemini3 := isGemini3Model(model)
+	toolNamesByCallID := map[string]string{}
+	appendTurn := func(role string, parts []map[string]any) {
+		if len(parts) == 0 {
+			return
+		}
+		if n := len(out); n > 0 && out[n-1]["role"] == role {
+			prev := out[n-1]["parts"].([]map[string]any)
+			out[n-1]["parts"] = append(prev, parts...)
+			return
+		}
+		out = append(out, map[string]any{
+			"role":  role,
+			"parts": parts,
+		})
+	}
+	for _, m := range msgs {
+		var role string
+		switch m.Role {
+		case RoleAssistant:
+			role = "model"
+		case RoleUser, RoleTool:
+			role = "user"
+		default:
+			continue
+		}
+		// On Gemini 3, historical assistant tool_use turns imported from another
+		// provider lack a native thoughtSignature; attach the documented bypass
+		// sentinel to the first functionCall when none of the calls in this turn
+		// carry a signature.
+		needSkipSig := false
+		if gemini3 && m.Role == RoleAssistant {
+			hasToolUse := false
+			hasAnySig := false
+			for _, p := range m.Parts {
+				if p.Type == "tool_use" {
+					hasToolUse = true
+					if p.Signature != "" {
+						hasAnySig = true
+						break
+					}
+				}
+			}
+			needSkipSig = hasToolUse && !hasAnySig
+		}
+		var parts []map[string]any
+		for _, p := range m.Parts {
+			switch p.Type {
+			case "text":
+				if p.Text != "" {
+					part := map[string]any{"text": p.Text}
+					if role == "model" && p.Signature != "" {
+						part["thoughtSignature"] = p.Signature
+					}
+					parts = append(parts, part)
+				}
+			case "image":
+				if p.Data == "" {
+					continue
+				}
+				mime := p.MimeType
+				if mime == "" {
+					mime = "image/png"
+				}
+				parts = append(parts, map[string]any{
+					"inlineData": map[string]any{
+						"mimeType": mime,
+						"data":     p.Data,
+					},
+				})
+			case "thinking", "redacted_thinking":
+				// Thought summaries are not replayed: Gemini validates only the
+				// thoughtSignature attached to the original functionCall / text part.
+				continue
+			case "tool_use":
+				if p.ToolCallID != "" && p.ToolName != "" {
+					toolNamesByCallID[p.ToolCallID] = p.ToolName
+				}
+				var args any
+				if len(bytes.TrimSpace(p.Input)) > 0 {
+					_ = json.Unmarshal(p.Input, &args)
+				}
+				if args == nil {
+					args = map[string]any{}
+				}
+				fc := map[string]any{
+					"name": p.ToolName,
+					"args": args,
+				}
+				if p.ToolCallID != "" {
+					fc["id"] = p.ToolCallID
+				}
+				part := map[string]any{"functionCall": fc}
+				if p.Signature != "" {
+					part["thoughtSignature"] = p.Signature
+				} else if needSkipSig {
+					part["thoughtSignature"] = "skip_thought_signature_validator"
+					needSkipSig = false
+				}
+				parts = append(parts, part)
+			case "tool_result":
+				respObj := map[string]any{"result": p.Text}
+				if p.IsError {
+					respObj = map[string]any{"error": p.Text}
+				}
+				toolName := p.ToolName
+				if toolName == "" && p.ToolCallID != "" {
+					toolName = toolNamesByCallID[p.ToolCallID]
+				}
+				fr := map[string]any{
+					"name":     toolName,
+					"response": respObj,
+				}
+				if p.ToolCallID != "" {
+					fr["id"] = p.ToolCallID
+				}
+				parts = append(parts, map[string]any{"functionResponse": fr})
+				for _, img := range p.Images {
+					if img.Data == "" {
+						continue
+					}
+					mime := img.MimeType
+					if mime == "" {
+						mime = "image/png"
+					}
+					parts = append(parts, map[string]any{
+						"inlineData": map[string]any{
+							"mimeType": mime,
+							"data":     img.Data,
+						},
+					})
+				}
+			}
+		}
+		appendTurn(role, parts)
+	}
+	return out
+}
+
+func encodeGeminiTools(tools []ToolSpec) []map[string]any {
+	out := make([]map[string]any, 0, len(tools))
+	for _, t := range tools {
+		var schema map[string]any
+		if len(bytes.TrimSpace(t.InputSchema)) > 0 {
+			_ = json.Unmarshal(t.InputSchema, &schema)
+		}
+		if schema == nil {
+			schema = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		// parametersJsonSchema accepts standard JSON Schema (additionalProperties,
+		// $ref/$defs, anyOf, ...) unlike the OpenAPI-subset "parameters" field,
+		// which rejects such keys. Only the meta-schema marker is dropped.
+		delete(schema, "$schema")
+		out = append(out, map[string]any{
+			"name":                 t.Name,
+			"description":          t.Description,
+			"parametersJsonSchema": schema,
+		})
+	}
+	return out
+}
+
+// newSyntheticCallPrefix returns a random per-response prefix for synthesized
+// tool/function call IDs so history never accumulates colliding IDs.
+func newSyntheticCallPrefix(prefix string) string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%s_%x", prefix, time.Now().UnixNano())
+	}
+	return prefix + "_" + hex.EncodeToString(b[:])
+}
+
+// newGeminiCallPrefix returns a random per-response prefix for synthesized
+// function call IDs.
+func newGeminiCallPrefix() string {
+	return newSyntheticCallPrefix("gemini_call")
+}
+
+func geminiThinkingConfig(model, effort string, supported bool) map[string]any {
+	return geminiThinkingConfigWithMaxOut(model, effort, supported, 0)
+}
+
+func geminiThinkingConfigWithMaxOut(model, effort string, supported bool, maxOut int) map[string]any {
+	if !supported {
+		return nil
+	}
+	eff := strings.ToLower(strings.TrimSpace(effort))
+	lower := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndex(lower, "/"); i >= 0 {
+		lower = lower[i+1:]
+	}
+	if eff == "off" || eff == "none" {
+		// Explicitly disable or minimize thinking and suppress thought summaries.
+		if strings.HasPrefix(lower, "gemini-3") {
+			return map[string]any{
+				"thinkingLevel":   gemini3ThinkingLevel(lower, eff),
+				"includeThoughts": false,
+			}
+		}
+		if strings.HasPrefix(lower, "gemini-2.5-pro") {
+			// Gemini 2.5 Pro does not permit budget 0; 128 is the minimum supported budget.
+			if maxOut > 0 && maxOut <= 128 {
+				return map[string]any{"includeThoughts": false}
+			}
+			return map[string]any{
+				"thinkingBudget":  128,
+				"includeThoughts": false,
+			}
+		}
+		return map[string]any{
+			"thinkingBudget":  0,
+			"includeThoughts": false,
+		}
+	}
+	if strings.HasPrefix(lower, "gemini-3") {
+		if eff == "" {
+			return map[string]any{"includeThoughts": true}
+		}
+		return map[string]any{
+			"thinkingLevel":   gemini3ThinkingLevel(lower, eff),
+			"includeThoughts": true,
+		}
+	}
+	if eff == "" {
+		// Gemini 2.5 models think by default; requesting includeThoughts exposes summaries.
+		if strings.HasPrefix(lower, "gemini-2.5") {
+			return map[string]any{"includeThoughts": true}
+		}
+		return nil
+	}
+	if budget := geminiThinkingBudgetWithMaxOut(eff, supported, maxOut); budget > 0 {
+		return map[string]any{
+			"thinkingBudget":  budget,
+			"includeThoughts": true,
+		}
+	}
+	return nil
+}
+
+// gemini3ThinkingLevel maps an effort level to the nearest valid thinkingLevel supported
+// by the given Gemini 3 model family:
+//   - gemini-3-pro* / gemini-3.0-pro*: low, high (minimum is "low"; no "minimal" or "medium")
+//   - gemini-3.1-pro* (and other gemini-3.*-pro*): low, medium, high (minimum is "low"; no "minimal")
+//   - gemini-3-flash* / other gemini-3*: minimal, low, medium, high (minimum is "minimal")
+func gemini3ThinkingLevel(lowerModel, effort string) string {
+	isPro := strings.Contains(lowerModel, "-pro")
+	is30Pro := strings.HasPrefix(lowerModel, "gemini-3-pro") || strings.HasPrefix(lowerModel, "gemini-3.0-pro")
+	switch effort {
+	case "off", "none":
+		if isPro {
+			return "low"
+		}
+		return "minimal"
+	case "low":
+		return "low"
+	case "medium":
+		if is30Pro {
+			return "high"
+		}
+		return "medium"
+	case "high", "max":
+		return "high"
+	default:
+		return effort
+	}
+}
+
+func geminiThinkingBudget(effort string, supported bool) int {
+	if !supported || effort == "" {
+		return 0
+	}
+	switch strings.ToLower(effort) {
+	case "low":
+		return 2048
+	case "medium":
+		return 4096
+	case "high":
+		return 8192
+	case "max":
+		return 16384
+	default:
+		return 0
+	}
+}
+
+func geminiThinkingBudgetWithMaxOut(effort string, supported bool, maxOut int) int {
+	budget := geminiThinkingBudget(effort, supported)
+	if budget <= 0 || maxOut <= 0 {
+		return budget
+	}
+	// Gemini counts thinkingBudget inside maxOutputTokens; keep budget strictly
+	// below maxOut so the model has room to emit the actual response / tool call.
+	capBudget := maxOut - max(256, maxOut/4)
+	if capBudget < 128 {
+		return 0
+	}
+	if budget > capBudget {
+		return capBudget
+	}
+	return budget
+}

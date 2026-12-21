@@ -1,0 +1,18 @@
+name: parallel-review
+max_parallel: 2
+roles:
+  reviewer:
+    agent: codex
+    instructions: 只审阅，保留原文件。列出相关路径、行号与验证结果。
+tasks:
+  behavior:
+    role: reviewer
+    prompt: 检查当前分支最近一次提交的行为变化和回归风险。
+  tests:
+    role: reviewer
+    agent: claude
+    prompt: 检查当前分支最近一次提交的测试覆盖和遗漏的边界条件。
+  summary:
+    agent: dodo
+    depends_on: [behavior, tests]
+    prompt: 汇总两份审阅，按影响排序并列出待验证的问题。

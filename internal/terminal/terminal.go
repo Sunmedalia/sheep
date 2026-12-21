@@ -1,0 +1,2095 @@
+package terminal
+
+import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"image/color"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/vt"
+)
+
+const (
+	defaultSubmitDelay    = 60 * time.Millisecond
+	inputChunkSize        = 1024
+	defaultScrollbackSize = 10000
+	maxPendingOutputBytes = 512 * 1024
+	maxOSC52DecodedBytes  = 1024 * 1024
+	decModeAltScroll      = ansi.DECMode(1007)
+)
+
+// ErrUnbracketedMultiline is returned when SendInput is asked to insert
+// multi-line text without submitting into a terminal that has not enabled
+// DEC ?2004 bracketed paste mode, unless AllowUnbracketedMultiline is set.
+var ErrUnbracketedMultiline = errors.New("target terminal does not have bracketed paste enabled; multi-line input would execute immediately")
+
+// ErrPendingInput is returned by SubmitGuarded when the terminal already has
+// unsubmitted prompt input (or received new prompt input before submitting)
+// so automated delivery will not overwrite or submit a user's draft.
+var ErrPendingInput = errors.New("terminal has pending input; review the terminal before retrying")
+
+// ExitInfo captures a terminal shell's exit code and wait error.
+type ExitInfo struct {
+	Code int
+	Err  error
+}
+
+// StartOptions configures a new PTY-backed terminal session.
+type StartOptions struct {
+	Shell           string
+	Args            []string
+	Env             []string
+	Dir             string
+	Width, Height   int
+	ScrollbackLines int
+	DefaultFG       color.Color
+	DefaultBG       color.Color
+	Palette         *[16]color.Color
+	IsLight         *bool
+	// TargetOS identifies the operating system hosting the PTY (e.g. "linux",
+	// "darwin", "windows") so OSC 7 working directory paths are parsed using
+	// the remote host's path rules. Empty defaults to runtime.GOOS.
+	TargetOS string
+	// TargetHost optionally names the remote SSH host hosting the PTY so OSC 7
+	// URIs carrying that hostname are accepted.
+	TargetHost string
+	// DisableShellIntegration opts out of zero-config OSC 133 + OSC 7 injection.
+	DisableShellIntegration bool
+	// DirectProgram means the PTY leader is the command itself, not an idle shell.
+	DirectProgram bool
+	// OnDataReady is invoked at most once per coalesced output batch when bytes
+	// are buffered and waiting for DrainOutput. Mutually exclusive with OnOutput.
+	OnDataReady func()
+	// OnOutput delivers raw output chunks directly (legacy callback mode).
+	OnOutput          func([]byte)
+	OnExited          func(ExitInfo)
+	OnBell            func()
+	OnClipboard       func(string)
+	OnCommandFinished func(exitCode int, hasCode bool)
+	OnProgress        func(ProgressInfo)
+	OnNotification    func(Notification)
+}
+
+// InputOptions controls how programmatic text (such as plugin output) is
+// delivered to a running PTY session.
+type InputOptions struct {
+	// BracketedPaste overrides DEC mode ?2004 detection when non-nil.
+	// Nil (default) brackets the payload only when the terminal has enabled ?2004.
+	BracketedPaste *bool
+	// Submit presses Enter (\r) after delivering the text.
+	Submit bool
+	// SubmitDelay pauses between BracketedPasteEnd and Enter so TUI input boxes
+	// finish committing pasted text before receiving submit. Zero uses defaultSubmitDelay.
+	SubmitDelay time.Duration
+	// Sanitize strips raw ESC sequences and unsafe C0/C1 control characters while
+	// keeping tabs, newlines, and valid Unicode text.
+	Sanitize bool
+	// AllowUnbracketedMultiline permits sending multi-line text when Submit is
+	// false and bracketed paste is disabled (only after explicit user confirmation).
+	AllowUnbracketedMultiline bool
+}
+
+type inputJob struct {
+	guard       func() error
+	result      chan error
+	payload     []byte
+	submit      bool
+	submitDelay time.Duration
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+// Backend abstracts the underlying PTY stream so local PTYs and remote SSH
+// server PTYs share the exact same VT emulator and UI session behavior.
+type Backend interface {
+	io.ReadWriteCloser
+	Resize(w, h int) error
+	Wait() error
+	// Inspect returns foreground process metadata for remote backends; local
+	// backends return ok=false and use the local OS process table instead.
+	Inspect(shell, title string) (Inspection, bool)
+}
+
+// Session owns the PTY and emulator. The UI applies output through Feed or
+// DrainOutput, so rendering and emulator mutations stay serialized on the UI loop.
+type Session struct {
+	directProgram                bool
+	VT                           *vt.Emulator
+	file                         *os.File
+	cmd                          *exec.Cmd
+	local                        *localPTY
+	backend                      Backend
+	done                         chan struct{}
+	inputDone                    chan struct{}
+	sendCh                       chan inputJob
+	sendStop                     chan struct{}
+	sendDone                     chan struct{}
+	reapDone                     chan struct{}
+	once                         sync.Once
+	reapOnce                     sync.Once
+	writeMu                      sync.Mutex
+	fdMu                         sync.RWMutex
+	fdClosed                     bool
+	closeFGPGID                  int
+	closeStart                   time.Time
+	closeAlive                   bool
+	closeReapSession             bool
+	exitSurvivors                map[int]int64
+	exitTTYDev                   int64
+	outMu                        sync.Mutex
+	outCond                      *sync.Cond
+	outBuf                       []byte
+	outPending                   bool
+	outClosed                    bool
+	stateMu                      sync.RWMutex
+	vtLifeMu                     sync.Mutex
+	vtClosed                     bool
+	vtParserState                vtGroundTracker
+	Width, Height                int
+	scrollbackSize               int
+	FeedSeq                      uint64
+	feedSeqAtomic                atomic.Uint64
+	lastOutputUnixNano           atomic.Int64
+	lastInterruptUnixNano        atomic.Int64
+	lastInteractionUnixNano      atomic.Int64
+	lastSubmitUnixNano           atomic.Int64
+	lastAutonomousOutputUnixNano atomic.Int64
+	progressUpdatedUnixNano      atomic.Int64
+	visEscState                  uint8
+	autoWindowStartNS            int64
+	autoWindowLastNS             int64
+	autoWindowBytes              int
+	autoWindowChunks             int
+	MouseReporting               bool
+	BracketedPaste               bool
+	AltScreen                    bool
+	AltScroll                    bool
+	AppCursorKeys                bool
+	FocusReporting               bool
+	ColorSchemeReporting         bool
+	cursorHidden                 bool
+	cursorStyleSet               bool
+	cursorStyle                  vt.CursorStyle
+	cursorBlink                  bool
+	isLight                      bool
+	themePalette                 [16]color.Color
+	hasThemePalette              bool
+	osc4Override                 [256]bool
+	Title                        string
+	CWD                          string
+	osc7Seen                     bool
+	targetOS                     string
+	targetHost                   string
+	mouseModes                   map[ansi.Mode]bool
+	kittyStacks                  [2]kittyStack
+	modifyOtherKeys              int
+	osc133                       osc133Tracker
+	osc99                        osc99Tracker
+	progress                     ProgressInfo
+	onBell                       func()
+	onClipboard                  func(string)
+	onCommandFinished            func(exitCode int, hasCode bool)
+	onProgress                   func(ProgressInfo)
+	onNotification               func(Notification)
+
+	// Prompt edits are independent of UI activity and idle hook resets.
+	promptMu       sync.Mutex
+	promptRevision uint64
+	promptPending  bool
+
+	// Leaf-locked raw PTY output ring and non-blocking subscriber fan-out for GUI xterm.js streams.
+	rawMu       sync.Mutex
+	rawRing     []byte
+	rawRingPos  int
+	rawRingFull bool
+	rawSubs     map[uint64]*rawOutputSub
+	rawNextID   uint64
+	rawClosed   bool
+}
+
+// Start launches a shell session using the legacy streaming output callback.
+func Start(shell, dir string, w, h int, output func([]byte), exited func(error)) (*Session, error) {
+	return StartWithOptions(StartOptions{
+		Shell:    shell,
+		Dir:      dir,
+		Width:    w,
+		Height:   h,
+		OnOutput: output,
+		OnExited: func(info ExitInfo) {
+			if exited != nil {
+				exited(info.Err)
+			}
+		},
+	})
+}
+
+// NewPipeSession creates an in-process terminal Session backed by an arbitrary
+// io.Writer (no child OS process) for deterministic testing of VT emulation,
+// key encoding, bracketed paste, mouse reporting, focus reporting, and OSC 52.
+func NewPipeSession(w io.Writer, width, height int, onClipboard func(string)) *Session {
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
+	if w == nil {
+		w = io.Discard
+	}
+	done := make(chan struct{})
+	pb := &pipeTermBackend{w: w, done: done}
+	s := &Session{
+		VT:             vt.NewEmulator(width, height),
+		backend:        pb,
+		done:           done,
+		inputDone:      make(chan struct{}),
+		sendCh:         make(chan inputJob, 256),
+		sendStop:       make(chan struct{}),
+		sendDone:       make(chan struct{}),
+		reapDone:       make(chan struct{}),
+		Width:          width,
+		Height:         height,
+		scrollbackSize: defaultScrollbackSize,
+		AltScroll:      true,
+		mouseModes:     map[ansi.Mode]bool{},
+		onClipboard:    onClipboard,
+	}
+	s.outCond = sync.NewCond(&s.outMu)
+	s.VT.SetScrollbackSize(defaultScrollbackSize)
+	s.registerHandlers()
+	writer := lockedWriter{mu: &s.writeMu, w: w}
+	go func() { defer close(s.inputDone); _, _ = io.Copy(writer, s.VT) }()
+	go s.runSendLoop(writer)
+	return s
+}
+
+type pipeTermBackend struct {
+	w         io.Writer
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func (b *pipeTermBackend) Read([]byte) (int, error)                  { return 0, io.EOF }
+func (b *pipeTermBackend) Write(p []byte) (int, error)               { return b.w.Write(p) }
+func (b *pipeTermBackend) Resize(int, int) error                     { return nil }
+func (b *pipeTermBackend) Wait() error                               { return nil }
+func (b *pipeTermBackend) Inspect(string, string) (Inspection, bool) { return Inspection{}, false }
+func (b *pipeTermBackend) Close() error {
+	b.closeOnce.Do(func() { close(b.done) })
+	return nil
+}
+
+// StartWithOptions launches a PTY-backed terminal session with full configuration.
+func StartWithOptions(opts StartOptions) (*Session, error) {
+	w := max(1, opts.Width)
+	h := max(1, opts.Height)
+	if w > 65535 {
+		w = 65535
+	}
+	if h > 65535 {
+		h = 65535
+	}
+	shell := opts.Shell
+	if shell == "" {
+		shell = DefaultShell()
+	}
+	scrollback := opts.ScrollbackLines
+	if scrollback <= 0 {
+		scrollback = defaultScrollbackSize
+	}
+
+	var env []string
+	hasPiOSC52 := false
+	for _, v := range os.Environ() {
+		key, _, _ := strings.Cut(v, "=")
+		if strings.EqualFold(key, "TERM") || strings.EqualFold(key, "COLORTERM") || strings.EqualFold(key, "TERM_PROGRAM") {
+			continue
+		}
+		if (opts.DefaultBG != nil || opts.IsLight != nil) && strings.EqualFold(key, "COLORFGBG") {
+			continue
+		}
+		if strings.EqualFold(key, "PI_CLIPBOARD_OSC52") {
+			hasPiOSC52 = true
+		}
+		env = append(env, v)
+	}
+	env = append(env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Dodo")
+	if opts.IsLight != nil {
+		if *opts.IsLight {
+			env = append(env, "COLORFGBG=0;15")
+		} else {
+			env = append(env, "COLORFGBG=15;0")
+		}
+	} else if opts.DefaultBG != nil {
+		if stdColorIsLight(opts.DefaultBG) {
+			env = append(env, "COLORFGBG=0;15")
+		} else {
+			env = append(env, "COLORFGBG=15;0")
+		}
+	}
+	if !hasPiOSC52 {
+		// Dodo intercepts child OSC 52 writes and syncs them to the active
+		// local/host clipboard (including daemon and web-terminal sessions).
+		env = append(env, "PI_CLIPBOARD_OSC52=1")
+	}
+	for _, kv := range opts.Env {
+		if kv != "" && strings.Contains(kv, "=") && !strings.ContainsRune(kv, 0) {
+			env = append(env, kv)
+		}
+	}
+
+	args, env := prepareShellIntegration(shell, opts.Args, env, !opts.DisableShellIntegration)
+	rw, f, cmd, local, err := startLocalPTY(shell, args, opts.Dir, env, w, h)
+	if err != nil {
+		return nil, err
+	}
+	return startSession(rw, f, cmd, local, nil, opts), nil
+}
+
+// StartBackend attaches a Session to a custom PTY Backend (such as a remote
+// PTY multiplexed over SSH) using the legacy streaming output callback.
+func StartBackend(b Backend, w, h int, output func([]byte), exited func(error)) (*Session, error) {
+	return StartBackendWithOptions(b, StartOptions{
+		Width:    w,
+		Height:   h,
+		OnOutput: output,
+		OnExited: func(info ExitInfo) {
+			if exited != nil {
+				exited(info.Err)
+			}
+		},
+	})
+}
+
+// StartBackendWithOptions attaches a Session to a custom PTY Backend with full configuration.
+func StartBackendWithOptions(b Backend, opts StartOptions) (*Session, error) {
+	if b == nil {
+		return nil, errors.New("terminal backend is nil")
+	}
+	return startSession(b, nil, nil, nil, b, opts), nil
+}
+
+func startSession(rw io.ReadWriter, f *os.File, cmd *exec.Cmd, local *localPTY, backend Backend, opts StartOptions) *Session {
+	w := max(1, opts.Width)
+	h := max(1, opts.Height)
+	if w > 65535 {
+		w = 65535
+	}
+	if h > 65535 {
+		h = 65535
+	}
+	scrollback := opts.ScrollbackLines
+	if scrollback <= 0 {
+		scrollback = defaultScrollbackSize
+	}
+
+	targetOS := opts.TargetOS
+	if targetOS == "" {
+		targetOS = runtime.GOOS
+	}
+
+	s := &Session{
+		directProgram:     opts.DirectProgram,
+		VT:                vt.NewEmulator(w, h),
+		file:              f,
+		cmd:               cmd,
+		local:             local,
+		backend:           backend,
+		done:              make(chan struct{}),
+		inputDone:         make(chan struct{}),
+		sendCh:            make(chan inputJob, 256),
+		sendStop:          make(chan struct{}),
+		sendDone:          make(chan struct{}),
+		reapDone:          make(chan struct{}),
+		Width:             w,
+		Height:            h,
+		scrollbackSize:    scrollback,
+		AltScroll:         true,
+		CWD:               opts.Dir,
+		targetOS:          targetOS,
+		targetHost:        opts.TargetHost,
+		mouseModes:        map[ansi.Mode]bool{},
+		onBell:            opts.OnBell,
+		onClipboard:       opts.OnClipboard,
+		onCommandFinished: opts.OnCommandFinished,
+		onProgress:        opts.OnProgress,
+		onNotification:    opts.OnNotification,
+	}
+	s.outCond = sync.NewCond(&s.outMu)
+	s.VT.SetScrollbackSize(scrollback)
+	initLight := false
+	if opts.IsLight != nil {
+		initLight = *opts.IsLight
+	} else if opts.DefaultBG != nil {
+		initLight = stdColorIsLight(opts.DefaultBG)
+	}
+	s.isLight = initLight
+	if opts.DefaultFG != nil || opts.DefaultBG != nil || opts.Palette != nil {
+		s.SetThemeColors(opts.DefaultFG, opts.DefaultBG, opts.Palette, initLight)
+	}
+	s.registerHandlers()
+
+	writer := lockedWriter{mu: &s.writeMu, w: rw}
+	// Replies, mouse reports, and VT responses are emitted by the VT through Read.
+	go func() { defer close(s.inputDone); _, _ = io.Copy(writer, s.VT) }()
+	go s.runSendLoop(writer)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		buf := make([]byte, 32768)
+		for {
+			n, e := rw.Read(buf)
+			if n > 0 {
+				if opts.OnOutput != nil {
+					opts.OnOutput(append([]byte(nil), buf[:n]...))
+				} else {
+					s.enqueueOutput(buf[:n], opts.OnDataReady)
+				}
+			}
+			if e != nil {
+				break
+			}
+		}
+	}()
+	go func() {
+		var code int
+		var waitErr error
+		if backend != nil {
+			<-readDone
+			waitErr = backend.Wait()
+			if waitErr != nil {
+				var exitErr *exec.ExitError
+				if errors.As(waitErr, &exitErr) {
+					code = exitErr.ExitCode()
+				} else {
+					code = -1
+				}
+			}
+		} else {
+			code, waitErr = s.waitLocalPTY(readDone)
+		}
+		close(s.done)
+		if opts.OnExited != nil {
+			opts.OnExited(ExitInfo{Code: code, Err: waitErr})
+		}
+	}()
+	return s
+}
+
+func (s *Session) registerHandlers() {
+	setMode := func(mode ansi.Mode, enabled bool) {
+		s.stateMu.Lock()
+		defer s.stateMu.Unlock()
+		switch mode {
+		case ansi.ModeMouseX10, ansi.ModeMouseNormal, ansi.ModeMouseHighlight, ansi.ModeMouseButtonEvent, ansi.ModeMouseAnyEvent:
+			s.mouseModes[mode] = enabled
+			s.MouseReporting = false
+			for _, on := range s.mouseModes {
+				s.MouseReporting = s.MouseReporting || on
+			}
+		case ansi.ModeBracketedPaste:
+			s.BracketedPaste = enabled
+		case ansi.ModeCursorKeys:
+			s.AppCursorKeys = enabled
+		case ansi.ModeTextCursorEnable:
+			s.cursorHidden = !enabled
+		case ansi.ModeFocusEvent:
+			s.FocusReporting = enabled
+		case ansi.ModeLightDark:
+			s.ColorSchemeReporting = enabled
+		case decModeAltScroll:
+			s.AltScroll = enabled
+		}
+	}
+	s.VT.SetCallbacks(vt.Callbacks{
+		EnableMode:  func(mode ansi.Mode) { setMode(mode, true) },
+		DisableMode: func(mode ansi.Mode) { setMode(mode, false) },
+		AltScreen: func(enabled bool) {
+			s.stateMu.Lock()
+			s.AltScreen = enabled
+			s.stateMu.Unlock()
+		},
+		Title: func(title string) {
+			sanitized := sanitizeTitle(title)
+			s.stateMu.Lock()
+			s.Title = sanitized
+			s.stateMu.Unlock()
+		},
+		WorkingDirectory: func(raw string) {
+			if p := s.ParseFileURI(raw); p != "" {
+				s.stateMu.Lock()
+				s.CWD = p
+				s.osc7Seen = true
+				s.stateMu.Unlock()
+			}
+		},
+		Bell: func() {
+			if s.onBell != nil {
+				s.onBell()
+			}
+		},
+	})
+	// Kitty Keyboard Protocol CSI handlers (main and alt screens have separate stacks).
+	activeKittyLocked := func() *kittyStack {
+		if s.AltScreen {
+			return &s.kittyStacks[1]
+		}
+		return &s.kittyStacks[0]
+	}
+	s.VT.RegisterCsiHandler(ansi.Command('>', 0, 'u'), func(params ansi.Params) bool {
+		flags, _, _ := params.Param(0, 0)
+		s.stateMu.Lock()
+		activeKittyLocked().push(flags)
+		s.stateMu.Unlock()
+		return true
+	})
+	s.VT.RegisterCsiHandler(ansi.Command('<', 0, 'u'), func(params ansi.Params) bool {
+		n, _, _ := params.Param(0, 1)
+		s.stateMu.Lock()
+		activeKittyLocked().pop(n)
+		s.stateMu.Unlock()
+		return true
+	})
+	s.VT.RegisterCsiHandler(ansi.Command('=', 0, 'u'), func(params ansi.Params) bool {
+		flags, _, _ := params.Param(0, 0)
+		mode, _, _ := params.Param(1, 1)
+		s.stateMu.Lock()
+		activeKittyLocked().set(flags, mode)
+		s.stateMu.Unlock()
+		return true
+	})
+	s.VT.RegisterCsiHandler(ansi.Command('?', 0, 'u'), func(ansi.Params) bool {
+		s.stateMu.RLock()
+		flags := activeKittyLocked().current()
+		s.stateMu.RUnlock()
+		s.VT.SendText(fmt.Sprintf("\x1b[?%du", flags))
+		return true
+	})
+	// XTerm modifyOtherKeys: CSI > 4 ; level m
+	s.VT.RegisterCsiHandler(ansi.Command('>', 0, 'm'), func(params ansi.Params) bool {
+		resource, _, ok := params.Param(0, -1)
+		if !ok || resource != 4 {
+			return false
+		}
+		level, _, _ := params.Param(1, 0)
+		if level < 0 {
+			level = 0
+		}
+		s.stateMu.Lock()
+		s.modifyOtherKeys = level
+		s.stateMu.Unlock()
+		return true
+	})
+	// XTerm modifyOtherKeys query: CSI ? 4 m -> CSI > 4 ; level m
+	s.VT.RegisterCsiHandler(ansi.Command('?', 0, 'm'), func(params ansi.Params) bool {
+		resource, _, ok := params.Param(0, -1)
+		if !ok || resource != 4 {
+			return false
+		}
+		s.stateMu.RLock()
+		level := s.modifyOtherKeys
+		s.stateMu.RUnlock()
+		s.VT.SendText(fmt.Sprintf("\x1b[>4;%dm", level))
+		return true
+	})
+	// DEC Mode 2031: color scheme query CSI ? 996 n -> CSI ? 997 ; 1/2 n
+	s.VT.RegisterCsiHandler(ansi.Command('?', 0, 'n'), func(params ansi.Params) bool {
+		n, _, ok := params.Param(0, 0)
+		if !ok || n != 996 {
+			return false
+		}
+		s.VT.SendText(ansi.LightDarkReport(!s.isLight))
+		return true
+	})
+	// DEC Mode 2031: DECRQM query CSI ? 2031 $ p -> CSI ? 2031 ; 1/2 $ y
+	s.VT.RegisterCsiHandler(ansi.Command('?', '$', 'p'), func(params ansi.Params) bool {
+		mode, _, ok := params.Param(0, 0)
+		if !ok || mode != int(ansi.ModeLightDark) {
+			return false
+		}
+		status := 2
+		if s.ColorSchemeReporting {
+			status = 1
+		}
+		s.VT.SendText(fmt.Sprintf("\x1b[?2031;%d$y", status))
+		return true
+	})
+	// DECSCUSR (CSI Ps SP q): track explicit cursor shape independently of
+	// charmbracelet/x/vt's SaveCursor/RestoreCursor (DECSC/DECRC must not
+	// clobber cursor style) and preserve default (0 / unset) outer terminal shape.
+	s.VT.RegisterCsiHandler(ansi.Command(0, ' ', 'q'), func(params ansi.Params) bool {
+		n, _, _ := params.Param(0, 0)
+		s.stateMu.Lock()
+		switch n {
+		case 0:
+			s.cursorStyleSet = false
+			s.cursorStyle = vt.CursorBlock
+			s.cursorBlink = false
+		case 1:
+			s.cursorStyleSet = true
+			s.cursorStyle = vt.CursorBlock
+			s.cursorBlink = true
+		case 2:
+			s.cursorStyleSet = true
+			s.cursorStyle = vt.CursorBlock
+			s.cursorBlink = false
+		case 3:
+			s.cursorStyleSet = true
+			s.cursorStyle = vt.CursorUnderline
+			s.cursorBlink = true
+		case 4:
+			s.cursorStyleSet = true
+			s.cursorStyle = vt.CursorUnderline
+			s.cursorBlink = false
+		case 5:
+			s.cursorStyleSet = true
+			s.cursorStyle = vt.CursorBar
+			s.cursorBlink = true
+		case 6:
+			s.cursorStyleSet = true
+			s.cursorStyle = vt.CursorBar
+			s.cursorBlink = false
+		}
+		s.stateMu.Unlock()
+		return false
+	})
+	// Reset custom protocol & mode mirror state on RIS (ESC c), falling through to vt's fullReset.
+	s.VT.RegisterEscHandler('c', func() bool {
+		s.stateMu.Lock()
+		s.kittyStacks[0].reset()
+		s.kittyStacks[1].reset()
+		s.modifyOtherKeys = 0
+		s.AppCursorKeys = false
+		s.FocusReporting = false
+		s.ColorSchemeReporting = false
+		s.cursorHidden = false
+		s.cursorStyleSet = false
+		s.cursorStyle = vt.CursorBlock
+		s.cursorBlink = false
+		s.osc4Override = [256]bool{}
+		if s.hasThemePalette {
+			for i := 0; i < 16; i++ {
+				s.VT.SetIndexedColor(i, s.themePalette[i])
+			}
+		} else {
+			for i := 0; i < 16; i++ {
+				s.VT.SetIndexedColor(i, nil)
+			}
+		}
+		for i := 16; i < 256; i++ {
+			s.VT.SetIndexedColor(i, nil)
+		}
+		s.BracketedPaste = false
+		s.AltScroll = true
+		clear(s.mouseModes)
+		s.MouseReporting = false
+		s.progress = ProgressInfo{}
+		s.stateMu.Unlock()
+		s.osc133.reset()
+		s.osc99.reset()
+		return false
+	})
+	// OSC 4: set/query indexed palette color (e.g. OSC 4;11;? BEL)
+	s.VT.RegisterOscHandler(4, func(data []byte) bool {
+		parts := bytes.Split(data, []byte{';'})
+		if len(parts) < 3 {
+			return true
+		}
+		mutated := false
+		for i := 1; i+1 < len(parts); i += 2 {
+			idx, err := strconv.Atoi(strings.TrimSpace(string(parts[i])))
+			if err != nil || idx < 0 || idx > 255 {
+				continue
+			}
+			spec := strings.TrimSpace(string(parts[i+1]))
+			if spec == "?" {
+				c := s.VT.IndexedColor(idx)
+				if c != nil {
+					xrgb := ansi.XRGBColor{Color: c}
+					s.VT.SendText(fmt.Sprintf("\x1b]4;%d;%s\x07", idx, xrgb.String()))
+				}
+			} else if c := ansi.XParseColor(spec); c != nil {
+				s.osc4Override[idx] = true
+				s.VT.SetIndexedColor(idx, c)
+				mutated = true
+			}
+		}
+		if mutated {
+			s.bumpFeedSeq()
+		}
+		return true
+	})
+	// OSC 104: reset indexed palette color(s) back to active theme palette or default.
+	s.VT.RegisterOscHandler(104, func(data []byte) bool {
+		parts := bytes.Split(data, []byte{';'})
+		mutated := false
+		resetSlot := func(idx int) {
+			if idx < 0 || idx > 255 {
+				return
+			}
+			s.osc4Override[idx] = false
+			if idx < 16 && s.hasThemePalette && s.themePalette[idx] != nil {
+				s.VT.SetIndexedColor(idx, s.themePalette[idx])
+			} else {
+				s.VT.SetIndexedColor(idx, nil)
+			}
+			mutated = true
+		}
+		if len(parts) <= 1 || (len(parts) == 2 && len(bytes.TrimSpace(parts[1])) == 0) {
+			for i := 0; i < 256; i++ {
+				resetSlot(i)
+			}
+			if mutated {
+				s.bumpFeedSeq()
+			}
+			return true
+		}
+		for _, rawIdx := range parts[1:] {
+			if idx, err := strconv.Atoi(strings.TrimSpace(string(rawIdx))); err == nil {
+				resetSlot(idx)
+			}
+		}
+		if mutated {
+			s.bumpFeedSeq()
+		}
+		return true
+	})
+	// OSC 133 shell integration (FinalTerm / Kitty / Ghostty / WezTerm).
+	s.VT.RegisterOscHandler(133, s.handleOSC133)
+	// Modern OSC 9 (iTerm2 notify & ConEmu/WT 9;4 progress), OSC 99 (Kitty notify), OSC 777 (VTE notify).
+	s.VT.RegisterOscHandler(9, s.handleOSC9)
+	s.VT.RegisterOscHandler(99, s.handleOSC99)
+	s.VT.RegisterOscHandler(777, s.handleOSC777)
+	// OSC 52 write-only clipboard support (never answer '?' read queries).
+	s.VT.RegisterOscHandler(52, func(data []byte) bool {
+		if s.onClipboard == nil {
+			return true
+		}
+		parts := bytes.SplitN(data, []byte{';'}, 3)
+		if len(parts) != 3 {
+			return true
+		}
+		decoded, ok := decodeOSC52Payload(parts[2])
+		if !ok {
+			return true
+		}
+		s.onClipboard(decoded)
+		return true
+	})
+}
+
+// ParseFileURI parses an OSC 7 working directory payload or OSC 8 file: URI
+// using this session's target OS and remote host rules.
+func (s *Session) ParseFileURI(raw string) string {
+	if s == nil {
+		return ParseOSC7Path(raw)
+	}
+	return parseOSC7PathForTarget(raw, s.targetOS, s.targetHost)
+}
+
+func (s *Session) enqueueOutput(data []byte, onReady func()) {
+	notify := false
+	s.outMu.Lock()
+	for len(s.outBuf) >= maxPendingOutputBytes && !s.outClosed {
+		s.outCond.Wait()
+	}
+	if !s.outClosed {
+		s.outBuf = append(s.outBuf, data...)
+		if !s.outPending {
+			s.outPending = true
+			notify = true
+		}
+	}
+	s.outMu.Unlock()
+	if notify && onReady != nil {
+		onReady()
+	}
+}
+
+// DrainOutput returns up to maxBytes of coalesced PTY output waiting to be fed
+// into the VT emulator, along with whether additional buffered bytes remain.
+func (s *Session) DrainOutput(maxBytes int) ([]byte, bool) {
+	if s == nil {
+		return nil, false
+	}
+	if maxBytes <= 0 {
+		maxBytes = maxPendingOutputBytes
+	}
+	s.outMu.Lock()
+	if len(s.outBuf) == 0 {
+		s.outPending = false
+		s.outMu.Unlock()
+		return nil, false
+	}
+	var chunk []byte
+	var more bool
+	if len(s.outBuf) <= maxBytes {
+		chunk = s.outBuf
+		s.outBuf = nil
+		s.outPending = false
+	} else {
+		cut := findSafeDrainCut(s.outBuf, maxBytes)
+		// Hand off the prefix without shifting the entire backlog. Limit its
+		// capacity so an append by the consumer cannot overwrite pending data.
+		chunk = s.outBuf[:cut:cut]
+		s.outBuf = s.outBuf[cut:]
+		s.outPending = true
+		more = true
+	}
+	s.outCond.Broadcast()
+	s.outMu.Unlock()
+	return chunk, more
+}
+
+// HasPendingOutput reports whether coalesced PTY output bytes are currently queued.
+func (s *Session) HasPendingOutput() bool {
+	if s == nil {
+		return false
+	}
+	s.outMu.Lock()
+	has := len(s.outBuf) > 0
+	s.outMu.Unlock()
+	return has
+}
+
+func (s *Session) runSendLoop(w io.Writer) {
+	defer close(s.sendDone)
+	for {
+		select {
+		case <-s.sendStop:
+			return
+		case <-s.done:
+			return
+		case job := <-s.sendCh:
+			if !job.allowed() {
+				continue
+			}
+			if !s.writeChunked(w, job.payload) {
+				return
+			}
+			if job.submit {
+				if job.submitDelay > 0 {
+					timer := time.NewTimer(job.submitDelay)
+					select {
+					case <-s.sendStop:
+						timer.Stop()
+						return
+					case <-s.done:
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+				}
+				if !job.allowed() {
+					continue
+				}
+				if !s.writeChunked(w, []byte{'\r'}) {
+					return
+				}
+				if job.guard != nil {
+					s.NoteSubmit()
+				}
+			}
+			if job.result != nil {
+				job.result <- nil
+			}
+		}
+	}
+}
+
+func (job inputJob) allowed() bool {
+	if job.guard == nil {
+		return true
+	}
+	if err := job.guard(); err != nil {
+		job.result <- err
+		return false
+	}
+	return true
+}
+
+// SubmitGuarded checks the target on the input writer before both paste and
+// Enter, including after queueing and the submit delay. Never fall back to
+// unbracketed raw input for an automated multi-line prompt.
+func (s *Session) SubmitGuarded(text string, guard func() bool) error {
+	if s == nil || guard == nil || !s.BracketedPasteEnabled() {
+		return errors.New("guarded submit requires bracketed paste")
+	}
+	s.promptMu.Lock()
+	revision, pending := s.promptRevision, s.promptPending
+	s.promptMu.Unlock()
+	if pending {
+		return ErrPendingInput
+	}
+	beforePaste := true
+	check := func() error {
+		if !s.BracketedPasteEnabled() {
+			return errors.New("terminal no longer accepts this input")
+		}
+		s.promptMu.Lock()
+		changed, pendingNow := revision != s.promptRevision, s.promptPending
+		s.promptMu.Unlock()
+		if changed {
+			if pendingNow {
+				return ErrPendingInput
+			}
+			return errors.New("terminal no longer accepts this input")
+		}
+		if !guard() || !s.BracketedPasteEnabled() {
+			return errors.New("terminal no longer accepts this input")
+		}
+		s.promptMu.Lock()
+		defer s.promptMu.Unlock()
+		if revision != s.promptRevision {
+			if s.promptPending {
+				return ErrPendingInput
+			}
+			return errors.New("terminal no longer accepts this input")
+		}
+		// Reserve the prompt until Enter is approved. A rejected Enter
+		// leaves the paste in the editor, so retries must respect it.
+		s.promptPending = beforePaste
+		s.promptRevision++
+		revision = s.promptRevision
+		beforePaste = false
+		return nil
+	}
+	payload := []byte(ansi.BracketedPasteStart + SanitizeInput(text) + ansi.BracketedPasteEnd)
+	done := make(chan error, 1)
+	if err := s.enqueueJob(inputJob{payload: payload, submit: true, submitDelay: 300 * time.Millisecond, guard: check, result: done}); err != nil {
+		return err
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-s.sendDone:
+		return errors.New("terminal input closed")
+	}
+}
+
+func (s *Session) writeChunked(w io.Writer, data []byte) bool {
+	for len(data) > 0 {
+		select {
+		case <-s.sendStop:
+			return false
+		case <-s.done:
+			return false
+		default:
+		}
+		n := min(len(data), inputChunkSize)
+		if _, err := w.Write(data[:n]); err != nil {
+			return false
+		}
+		data = data[n:]
+	}
+	return true
+}
+
+// enqueuePrompt records accepted input in queue order. A typed Enter is
+// already encoded in the payload, unlike a programmatic submit.
+func (s *Session) enqueuePrompt(job inputJob, enter bool) error {
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	if err := s.enqueueJob(job); err != nil {
+		return err
+	}
+	s.promptRevision++
+	if enter {
+		s.NoteSubmit()
+	}
+	if enter || job.submit || isCtrlCKey(job.payload) {
+		s.promptPending = false
+	} else if !isEscapeKey(job.payload) {
+		s.promptPending = true
+	}
+	return nil
+}
+
+func (s *Session) enqueueJob(job inputJob) error {
+	if s == nil {
+		return errors.New("terminal session is unavailable")
+	}
+	select {
+	case <-s.sendStop:
+		return errors.New("terminal session is closed")
+	case <-s.done:
+		return errors.New("terminal session has exited")
+	case <-s.sendDone:
+		return errors.New("terminal input stream is closed")
+	default:
+	}
+	select {
+	case <-s.sendStop:
+		return errors.New("terminal session is closed")
+	case <-s.done:
+		return errors.New("terminal session has exited")
+	case <-s.sendDone:
+		return errors.New("terminal input stream is closed")
+	case s.sendCh <- job:
+		if isInterruptInput(job.payload) {
+			s.lastInterruptUnixNano.Store(time.Now().UnixNano())
+			s.lastSubmitUnixNano.Store(0)
+			s.NoteInteraction()
+		}
+		if job.submit && job.guard == nil {
+			s.NoteSubmit()
+		}
+		return nil
+	default:
+		return errors.New("terminal input queue is full")
+	}
+}
+
+// SendInput safely delivers text to the running PTY without blocking the UI
+// event loop. When bracketed paste is active on the terminal (as in TUI coding
+// agents and modern shells), multi-line content is wrapped in \x1b[200~..\x1b[201~
+// so it lands in the input box without premature Enter submission.
+func (s *Session) SendInput(text string, opts InputOptions) error {
+	if s == nil {
+		return errors.New("terminal session is unavailable")
+	}
+	select {
+	case <-s.sendStop:
+		return errors.New("terminal session is closed")
+	case <-s.done:
+		return errors.New("terminal session has exited")
+	case <-s.sendDone:
+		return errors.New("terminal input stream is closed")
+	default:
+	}
+
+	useBracketed := s.BracketedPasteEnabled()
+	if opts.BracketedPaste != nil {
+		useBracketed = *opts.BracketedPaste
+	}
+
+	if opts.Sanitize {
+		text = SanitizeInput(text)
+	} else {
+		text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+		if useBracketed {
+			text = stripBracketedPasteMarkers(text)
+		}
+	}
+	if opts.Submit {
+		text = strings.TrimRight(text, "\n")
+	} else if !useBracketed {
+		// Prevent trailing newlines from executing a command in a non-bracketed shell.
+		text = strings.TrimRight(text, "\n")
+		if !opts.AllowUnbracketedMultiline && strings.Contains(text, "\n") {
+			return ErrUnbracketedMultiline
+		}
+	}
+	if text == "" && !opts.Submit {
+		return errors.New("nothing to send after sanitizing input")
+	}
+
+	var payload []byte
+	if text != "" {
+		if useBracketed {
+			payload = make([]byte, 0, len(ansi.BracketedPasteStart)+len(text)+len(ansi.BracketedPasteEnd))
+			payload = append(payload, ansi.BracketedPasteStart...)
+			payload = append(payload, text...)
+			payload = append(payload, ansi.BracketedPasteEnd...)
+		} else {
+			payload = []byte(text)
+		}
+	}
+
+	delay := opts.SubmitDelay
+	if opts.Submit && useBracketed && delay == 0 {
+		delay = defaultSubmitDelay
+	}
+
+	if !opts.Submit {
+		s.NoteInteraction()
+	}
+	return s.enqueuePrompt(inputJob{
+		payload:     payload,
+		submit:      opts.Submit,
+		submitDelay: delay,
+	}, false)
+}
+
+// CWDString returns the latest OSC 7 / initial working directory safely from any goroutine.
+func (s *Session) CWDString() string {
+	if s == nil {
+		return ""
+	}
+	s.stateMu.RLock()
+	cwd := s.CWD
+	s.stateMu.RUnlock()
+	return cwd
+}
+
+// EffectiveCWD returns the terminal's current working directory, preferring
+// live OSC 7 updates and falling back to OS-level process CWD inspection
+// (Darwin PROC_PIDVNODEPATHINFO / Linux /proc/<pid>/cwd) when the shell has
+// not emitted OSC 7 yet.
+func (s *Session) EffectiveCWD() string {
+	if s == nil {
+		return ""
+	}
+	s.stateMu.RLock()
+	cwd := s.CWD
+	osc7 := s.osc7Seen
+	s.stateMu.RUnlock()
+	if osc7 && cwd != "" {
+		return cwd
+	}
+	if s.backend == nil {
+		s.fdMu.RLock()
+		closed := s.fdClosed
+		var fd uintptr
+		if !closed && s.file != nil {
+			fd = s.file.Fd()
+		}
+		shellPID := 0
+		if s.cmd != nil && s.cmd.Process != nil {
+			shellPID = s.cmd.Process.Pid
+		}
+		s.fdMu.RUnlock()
+		if !closed && fd > 0 {
+			if fg := foregroundPGID(fd); fg > 0 {
+				if p := processCWD(fg); p != "" {
+					return p
+				}
+			}
+		}
+		if shellPID > 0 {
+			if p := processCWD(shellPID); p != "" {
+				return p
+			}
+		}
+	}
+	return cwd
+}
+
+// TitleString returns the latest OSC window title safely from any goroutine.
+func (s *Session) TitleString() string {
+	if s == nil {
+		return ""
+	}
+	s.stateMu.RLock()
+	title := s.Title
+	s.stateMu.RUnlock()
+	return title
+}
+
+// BracketedPasteEnabled reports whether DEC ?2004 bracketed paste is active safely from any goroutine.
+func (s *Session) BracketedPasteEnabled() bool {
+	if s == nil {
+		return false
+	}
+	s.stateMu.RLock()
+	on := s.BracketedPaste
+	s.stateMu.RUnlock()
+	return on
+}
+
+// ProgressState returns the latest OSC 9;4 progress indicator safely from any goroutine.
+func (s *Session) ProgressState() ProgressInfo {
+	if s == nil {
+		return ProgressInfo{}
+	}
+	s.stateMu.RLock()
+	p := s.progress
+	s.stateMu.RUnlock()
+	return p
+}
+
+// ClearProgress resets any active OSC 9;4 progress indicator to hidden.
+func (s *Session) ClearProgress() {
+	if s == nil {
+		return
+	}
+	s.stateMu.Lock()
+	changed := s.progress.State != ProgressHidden
+	s.progress = ProgressInfo{}
+	s.stateMu.Unlock()
+	if changed && s.onProgress != nil {
+		s.onProgress(ProgressInfo{})
+	}
+}
+
+// LastOutputAt returns the timestamp of the most recent PTY output fed into the session.
+func (s *Session) LastOutputAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.lastOutputUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// LastInterruptAt returns the timestamp of the most recent Ctrl+C or Esc sent to the PTY.
+func (s *Session) LastInterruptAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.lastInterruptUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// LastInteractionAt returns the timestamp of the most recent non-submit UI
+// interaction (focus, blur, mouse, resize, paste, or non-Enter keystroke).
+func (s *Session) LastInteractionAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.lastInteractionUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// LastSubmitAt returns the timestamp of the most recent Enter/Submit action sent to the PTY.
+func (s *Session) LastSubmitAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.lastSubmitUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// HasPendingPromptInput reports whether unsubmitted prompt edits are currently
+// tracked on the session (independent of passive UI interactions like focus,
+// mouse, or resize).
+func (s *Session) HasPendingPromptInput() bool {
+	if s == nil {
+		return false
+	}
+	s.promptMu.Lock()
+	pending := s.promptPending
+	s.promptMu.Unlock()
+	return pending
+}
+
+// LastAutonomousOutputAt returns the timestamp of the most recent visible PTY
+// output judged to be autonomous execution rather than an interactive UI echo
+// (focus/blur/mouse/resize/typing redraw).
+func (s *Session) LastAutonomousOutputAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.lastAutonomousOutputUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// NoteInteraction records a non-submit UI interaction (focus, blur, mouse,
+// resize, or prompt editing keystroke) so immediate TUI redraw echo is not
+// mistaken for autonomous agent execution.
+func (s *Session) NoteInteraction() {
+	if s == nil {
+		return
+	}
+	s.lastInteractionUnixNano.Store(time.Now().UnixNano())
+}
+
+// NoteSubmit records a submit action (Enter / programmatic Submit) on the PTY.
+func (s *Session) NoteSubmit() {
+	if s == nil {
+		return
+	}
+	s.lastSubmitUnixNano.Store(time.Now().UnixNano())
+}
+
+// ResetAutonomousOutput clears tracked autonomous execution state (e.g. after
+// returning to an idle shell prompt or completing an interrupt).
+func (s *Session) ResetAutonomousOutput() {
+	if s == nil {
+		return
+	}
+	s.vtLifeMu.Lock()
+	s.lastAutonomousOutputUnixNano.Store(0)
+	s.lastSubmitUnixNano.Store(0)
+	s.autoWindowStartNS = 0
+	s.autoWindowLastNS = 0
+	s.autoWindowBytes = 0
+	s.autoWindowChunks = 0
+	s.vtLifeMu.Unlock()
+}
+
+const (
+	visStateGround uint8 = iota
+	visStateESC
+	visStateCSI
+	visStateOSC
+	visStateOSCESC
+	visStateSTString // DCS / SOS / PM / APC terminated by ST (ESC \)
+	visStateSTESC
+	visStateCharset
+)
+
+// visibleOutputBytes counts non-whitespace printable glyphs in p while skipping
+// ANSI CSI, OSC, DCS/APC/PM/SOS, and 2-byte ESC control sequences across chunks.
+// UTF-8 continuation bytes (0x80..0xBF, including 0x9B in CJK characters like 国)
+// are never treated as 8-bit C1 controls.
+func countVisibleOutputBytes(state *uint8, p []byte) int {
+	st := visStateGround
+	if state != nil {
+		st = *state
+	}
+	vis := 0
+	for i := 0; i < len(p); i++ {
+		b := p[i]
+		switch st {
+		case visStateGround:
+			if b == 0x1b {
+				st = visStateESC
+				continue
+			}
+			// UTF-8-encoded C1 CSI (U+009B = 0xC2 0x9B)
+			if b == 0xC2 && i+1 < len(p) && p[i+1] == 0x9B {
+				i++
+				st = visStateCSI
+				continue
+			}
+			if b <= 0x20 || b == 0x7f {
+				continue
+			}
+			// Count printable ASCII (0x21..0x7E) and UTF-8 lead bytes (>= 0xC0),
+			// ignoring UTF-8 continuation bytes (0x80..0xBF).
+			if b < 0x80 || b >= 0xC0 {
+				vis++
+			}
+		case visStateESC:
+			switch b {
+			case '[':
+				st = visStateCSI
+			case ']':
+				st = visStateOSC
+			case 'P', 'X', '^', '_':
+				st = visStateSTString
+			case '(', ')', '*', '+', '-', '.', '/':
+				st = visStateCharset
+			default:
+				st = visStateGround
+			}
+		case visStateCSI:
+			if b >= 0x40 && b <= 0x7E {
+				st = visStateGround
+			}
+		case visStateOSC:
+			if b == 0x07 {
+				st = visStateGround
+			} else if b == 0x1b {
+				st = visStateOSCESC
+			}
+		case visStateOSCESC:
+			if b == '\\' {
+				st = visStateGround
+			} else if b != 0x1b {
+				st = visStateOSC
+			}
+		case visStateSTString:
+			if b == 0x1b {
+				st = visStateSTESC
+			}
+		case visStateSTESC:
+			if b == '\\' {
+				st = visStateGround
+			} else if b != 0x1b {
+				st = visStateSTString
+			}
+		case visStateCharset:
+			st = visStateGround
+		}
+	}
+	if state != nil {
+		*state = st
+	}
+	return vis
+}
+
+func (s *Session) recordAutonomousOutputLocked(p []byte, nowNS int64) {
+	vis := countVisibleOutputBytes(&s.visEscState, p)
+	if vis == 0 {
+		return
+	}
+	const (
+		interactionEchoWindowNS = int64(700 * time.Millisecond)
+		activeStreamWindowNS    = int64(1500 * time.Millisecond)
+		activeEchoGuardNS       = int64(250 * time.Millisecond)
+		recentSubmitWindowNS    = int64(30 * time.Second)
+		burstWindowNS           = int64(1500 * time.Millisecond)
+		burstMinChunkGapNS      = int64(100 * time.Millisecond)
+		burstByteThreshold      = 120
+	)
+	lastInt := s.lastInteractionUnixNano.Load()
+	lastSub := s.lastSubmitUnixNano.Load()
+	prevAuto := s.lastAutonomousOutputUnixNano.Load()
+
+	// Suppress echo/redraw bursts directly triggered by Focus, Blur, Mouse,
+	// Resize, Paste, Interrupt, or non-submit prompt typing.
+	if lastInt > 0 && nowNS >= lastInt && nowNS-lastInt < interactionEchoWindowNS && lastInt > lastSub {
+		wasStreaming := prevAuto > 0 && nowNS-prevAuto <= activeStreamWindowNS
+		if !wasStreaming {
+			return
+		}
+		if nowNS-lastInt < activeEchoGuardNS && vis < 256 {
+			return
+		}
+	}
+
+	// Visible output following an explicit submit (not invalidated by a later
+	// interrupt, and outside any short interaction echo guard above) reflects
+	// active agent/command execution.
+	if lastSub > 0 && nowNS >= lastSub && nowNS-lastSub < recentSubmitWindowNS {
+		s.lastAutonomousOutputUnixNano.Store(nowNS)
+		return
+	}
+
+	// Already actively streaming autonomous output -> extend immediately.
+	if prevAuto > 0 && nowNS >= prevAuto && nowNS-prevAuto <= activeStreamWindowNS {
+		s.lastAutonomousOutputUnixNano.Store(nowNS)
+		return
+	}
+
+	// Without a recent submit, require sustained or substantial visible output
+	// so periodic idle TUI clock/status ticks do not flip an idle pane to running.
+	if s.autoWindowStartNS == 0 || nowNS-s.autoWindowStartNS > burstWindowNS {
+		s.autoWindowStartNS = nowNS
+		s.autoWindowLastNS = nowNS
+		s.autoWindowBytes = vis
+		s.autoWindowChunks = 1
+	} else {
+		s.autoWindowBytes += vis
+		if nowNS-s.autoWindowLastNS >= burstMinChunkGapNS {
+			s.autoWindowChunks++
+			s.autoWindowLastNS = nowNS
+		}
+	}
+	if s.autoWindowBytes >= burstByteThreshold || s.autoWindowChunks >= 3 {
+		s.lastAutonomousOutputUnixNano.Store(nowNS)
+	}
+}
+
+// ProgressUpdatedAt returns when OSC 9;4 progress was last updated.
+func (s *Session) ProgressUpdatedAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	ns := s.progressUpdatedUnixNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+func isInterruptInput(payload []byte) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	// Single-byte Ctrl+C (0x03) or Esc (0x1b), or Kitty/modifyOtherKeys Ctrl+C / Esc.
+	return bytes.IndexByte(payload, 0x03) >= 0 || isInterruptKey(payload)
+}
+
+func isCtrlCKey(payload []byte) bool {
+	return (len(payload) == 1 && payload[0] == 0x03) ||
+		bytes.Equal(payload, []byte("\x1b[99;5u")) ||
+		bytes.Equal(payload, []byte("\x1b[27;5;99~"))
+}
+
+func isEscapeKey(payload []byte) bool {
+	return (len(payload) == 1 && payload[0] == 0x1b) ||
+		bytes.Equal(payload, []byte("\x1b[27u"))
+}
+
+// A paste containing Ctrl+C alongside text can still leave a draft.
+func isInterruptKey(payload []byte) bool {
+	return isCtrlCKey(payload) || isEscapeKey(payload)
+}
+
+func isPassiveNavigationKey(k uv.Key) bool {
+	return k.Code == uv.KeyPgUp || k.Code == uv.KeyPgDown
+}
+
+// AltScreenActive reports whether the alternate screen buffer is active safely from any goroutine.
+func (s *Session) AltScreenActive() bool {
+	if s == nil {
+		return false
+	}
+	s.stateMu.RLock()
+	on := s.AltScreen
+	s.stateMu.RUnlock()
+	return on
+}
+
+// CursorHidden reports whether DECTCEM (?25l) currently hides the hardware cursor.
+// Tracked directly from DEC mode transitions so charmbracelet/x/vt's
+// SaveCursor/RestoreCursor (DECSC/DECRC) cannot clobber cursor visibility.
+func (s *Session) CursorHidden() bool {
+	if s == nil {
+		return false
+	}
+	s.stateMu.RLock()
+	hidden := s.cursorHidden
+	s.stateMu.RUnlock()
+	return hidden
+}
+
+// CursorStyleState returns the child's explicit DECSCUSR cursor shape/blink and
+// whether an explicit non-default style is active (false means outer terminal default).
+func (s *Session) CursorStyleState() (vt.CursorStyle, bool, bool) {
+	if s == nil {
+		return vt.CursorBlock, false, false
+	}
+	s.stateMu.RLock()
+	style, blink, explicit := s.cursorStyle, s.cursorBlink, s.cursorStyleSet
+	s.stateMu.RUnlock()
+	return style, blink, explicit
+}
+
+// KeyEncodingState returns the current key-encoding mode state for this session.
+func (s *Session) KeyEncodingState() KeyEncodingState {
+	if s == nil {
+		return KeyEncodingState{}
+	}
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	flags := s.kittyStacks[0].current()
+	if s.AltScreen {
+		flags = s.kittyStacks[1].current()
+	}
+	return KeyEncodingState{
+		AppCursorKeys:   s.AppCursorKeys,
+		KittyFlags:      flags,
+		ModifyOtherKeys: s.modifyOtherKeys,
+	}
+}
+
+func (s *Session) bumpFeedSeq() {
+	s.FeedSeq++
+	s.feedSeqAtomic.Add(1)
+}
+
+// CurrentFeedSeq returns the monotonic output/mutation counter safely from any goroutine.
+func (s *Session) CurrentFeedSeq() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.feedSeqAtomic.Load()
+}
+
+func (s *Session) Feed(p []byte) {
+	if s == nil || len(p) == 0 {
+		return
+	}
+	s.vtLifeMu.Lock()
+	defer s.vtLifeMu.Unlock()
+	if s.vtClosed || s.VT == nil {
+		return
+	}
+	s.vtParserState.advance(p)
+	_, _ = s.VT.Write(p)
+	s.appendRawOutput(p)
+	nowNS := time.Now().UnixNano()
+	s.lastOutputUnixNano.Store(nowNS)
+	s.recordAutonomousOutputLocked(p, nowNS)
+	s.bumpFeedSeq()
+}
+
+// Key encodes and enqueues an interactive key press without blocking the UI loop.
+func (s *Session) Key(k uv.Key) {
+	if s == nil {
+		return
+	}
+	seq := EncodeKey(k, s.KeyEncodingState())
+	if seq == "" {
+		return
+	}
+	isSubmit := (k.Code == uv.KeyEnter || k.Code == uv.KeyKpEnter) && (k.Mod&(uv.ModShift|uv.ModAlt|uv.ModCtrl) == 0)
+	if !isSubmit && !isInterruptInput([]byte(seq)) {
+		s.NoteInteraction()
+	}
+	if isPassiveNavigationKey(k) {
+		_ = s.enqueueJob(inputJob{payload: []byte(seq)})
+		return
+	}
+	_ = s.enqueuePrompt(inputJob{payload: []byte(seq)}, isSubmit)
+}
+
+// Paste enqueues user-pasted text asynchronously, wrapping with bracketed paste
+// markers when DEC ?2004 is enabled.
+func (s *Session) Paste(text string) {
+	if s == nil || text == "" {
+		return
+	}
+	bracketed := s.BracketedPasteEnabled()
+	enter := !bracketed && (strings.HasSuffix(text, "\r") || strings.HasSuffix(text, "\n"))
+	if !enter {
+		s.NoteInteraction()
+	}
+	var payload []byte
+	if bracketed {
+		clean := stripBracketedPasteMarkers(text)
+		payload = make([]byte, 0, len(ansi.BracketedPasteStart)+len(clean)+len(ansi.BracketedPasteEnd))
+		payload = append(payload, ansi.BracketedPasteStart...)
+		payload = append(payload, clean...)
+		payload = append(payload, ansi.BracketedPasteEnd...)
+	} else {
+		payload = []byte(text)
+	}
+	_ = s.enqueuePrompt(inputJob{payload: payload}, enter)
+}
+
+func decodeOSC52Payload(raw []byte) (string, bool) {
+	maxEncoded := base64.StdEncoding.EncodedLen(maxOSC52DecodedBytes)
+	cleaned := make([]byte, 0, min(len(raw), maxEncoded))
+	for _, b := range raw {
+		switch b {
+		case ' ', '\t', '\r', '\n':
+			continue
+		}
+		if len(cleaned) >= maxEncoded {
+			return "", false
+		}
+		cleaned = append(cleaned, b)
+	}
+	if len(cleaned) == 0 || bytes.Equal(cleaned, []byte("?")) {
+		return "", false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(string(cleaned))
+	if err != nil && !bytes.ContainsRune(cleaned, '=') {
+		decoded, err = base64.RawStdEncoding.DecodeString(string(cleaned))
+	}
+	if err != nil || len(decoded) == 0 || len(decoded) > maxOSC52DecodedBytes {
+		return "", false
+	}
+	return string(decoded), true
+}
+
+func (s *Session) Mouse(m uv.MouseEvent) {
+	if s == nil || s.VT == nil || !s.MouseReporting {
+		return
+	}
+	switch ev := m.(type) {
+	case uv.MouseReleaseEvent:
+		if !s.mouseModes[ansi.ModeMouseNormal] &&
+			!s.mouseModes[ansi.ModeMouseHighlight] &&
+			!s.mouseModes[ansi.ModeMouseButtonEvent] &&
+			!s.mouseModes[ansi.ModeMouseAnyEvent] {
+			return
+		}
+	case uv.MouseMotionEvent:
+		if ev.Button == uv.MouseNone {
+			if !s.mouseModes[ansi.ModeMouseAnyEvent] {
+				return
+			}
+		} else if !s.mouseModes[ansi.ModeMouseButtonEvent] && !s.mouseModes[ansi.ModeMouseAnyEvent] {
+			return
+		}
+	}
+	s.NoteInteraction()
+	s.VT.SendMouse(m)
+}
+
+// Focus notifies the child terminal of focus gain if DEC ?1004 is active.
+func (s *Session) Focus() {
+	if s != nil && s.FocusReporting {
+		s.NoteInteraction()
+		_ = s.enqueueJob(inputJob{payload: []byte(ansi.Focus)})
+	}
+}
+
+// Blur notifies the child terminal of focus loss if DEC ?1004 is active.
+func (s *Session) Blur() {
+	if s != nil && s.FocusReporting {
+		s.NoteInteraction()
+		_ = s.enqueueJob(inputJob{payload: []byte(ansi.Blur)})
+	}
+}
+
+func stdColorIsLight(c color.Color) bool {
+	if c == nil {
+		return false
+	}
+	r16, g16, b16, _ := c.RGBA()
+	lin := func(v uint32) float64 {
+		x := float64(v>>8) / 255.0
+		if x <= 0.04045 {
+			return x / 12.92
+		}
+		return math.Pow((x+0.055)/1.055, 2.4)
+	}
+	lum := 0.2126*lin(r16) + 0.7152*lin(g16) + 0.0722*lin(b16)
+	return lum > 0.179
+}
+
+// HasOSC4Override reports whether the child process explicitly set indexed
+// palette slot idx via OSC 4 (and has not reset it with OSC 104 or RIS).
+func (s *Session) HasOSC4Override(idx int) bool {
+	if s == nil || idx < 0 || idx >= len(s.osc4Override) {
+		return false
+	}
+	return s.osc4Override[idx]
+}
+
+// SetDefaultColors updates the VT emulator's default foreground, background,
+// and cursor colors so OSC 10/11/12 queries from child TUIs match the active
+// Dodo theme. Passing nil for fg or bg resets that channel to the emulator's
+// built-in default (white foreground/cursor, black background).
+func (s *Session) SetDefaultColors(fg, bg color.Color) {
+	if s == nil || s.VT == nil {
+		return
+	}
+	s.VT.SetDefaultForegroundColor(fg)
+	s.VT.SetDefaultBackgroundColor(bg)
+	s.VT.SetDefaultCursorColor(fg)
+	s.bumpFeedSeq()
+	isLight := stdColorIsLight(bg)
+	prevLight := s.isLight
+	s.isLight = isLight
+	if s.ColorSchemeReporting && prevLight != isLight {
+		s.NoteInteraction()
+		_ = s.enqueueJob(inputJob{payload: []byte(ansi.LightDarkReport(!isLight))})
+	}
+}
+
+// SetThemeColors updates default fg/bg/cursor, syncs the ANSI 0-15 indexed
+// color palette into charmbracelet/x/vt (preserving any explicit child OSC 4
+// overrides), bumps FeedSeq, and notifies child TUIs subscribed to DEC Mode
+// 2031 whenever dark/light polarity changes.
+func (s *Session) SetThemeColors(fg, bg color.Color, palette *[16]color.Color, isLight bool) {
+	if s == nil || s.VT == nil {
+		return
+	}
+	s.VT.SetDefaultForegroundColor(fg)
+	s.VT.SetDefaultBackgroundColor(bg)
+	s.VT.SetDefaultCursorColor(fg)
+	if palette != nil {
+		s.themePalette = *palette
+		s.hasThemePalette = true
+		for i := 0; i < 16; i++ {
+			if !s.osc4Override[i] {
+				s.VT.SetIndexedColor(i, palette[i])
+			}
+		}
+	} else {
+		s.themePalette = [16]color.Color{}
+		s.hasThemePalette = false
+		for i := 0; i < 16; i++ {
+			if !s.osc4Override[i] {
+				s.VT.SetIndexedColor(i, nil)
+			}
+		}
+	}
+	s.bumpFeedSeq()
+	prevLight := s.isLight
+	s.isLight = isLight
+	if s.ColorSchemeReporting && prevLight != isLight {
+		s.NoteInteraction()
+		_ = s.enqueueJob(inputJob{payload: []byte(ansi.LightDarkReport(!isLight))})
+	}
+}
+
+// ClearScrollback wipes the main-screen scrollback buffer.
+func (s *Session) ClearScrollback() {
+	if s != nil && s.VT != nil {
+		s.VT.ClearScrollback()
+		s.bumpFeedSeq()
+	}
+}
+
+// SetScrollbackSize updates the maximum number of retained scrollback lines.
+func (s *Session) SetScrollbackSize(maxLines int) {
+	if s != nil && s.VT != nil && maxLines > 0 {
+		if s.scrollbackSize == maxLines {
+			return
+		}
+		s.scrollbackSize = maxLines
+		s.VT.SetScrollbackSize(maxLines)
+		s.bumpFeedSeq()
+	}
+}
+
+// foregroundAndShellPID returns the PTY's current foreground process group ID
+// and the shell's PID when available on local Unix PTYs.
+func (s *Session) foregroundAndShellPID() (fgPGID, shellPID int) {
+	if s == nil || s.cmd == nil || s.cmd.Process == nil {
+		return 0, 0
+	}
+	shellPID = s.cmd.Process.Pid
+	if shellPID <= 0 {
+		return 0, 0
+	}
+	s.fdMu.RLock()
+	if !s.fdClosed && s.file != nil {
+		fgPGID = foregroundPGID(s.file.Fd())
+	}
+	s.fdMu.RUnlock()
+	return fgPGID, shellPID
+}
+
+// IsShellIdle reports whether the shell is currently idle at a prompt.
+// On local Unix PTYs it cross-checks TIOCGPGRP first so a missed OSC 133;D
+// (for example after Ctrl+C or a subshell exit) never leaves the shell stuck
+// in a non-idle state, and a running child process is never misreported idle.
+func (s *Session) IsShellIdle() bool {
+	if s == nil || s.directProgram {
+		return false
+	}
+	if fgPGID, shellPID := s.foregroundAndShellPID(); fgPGID > 0 && shellPID > 0 {
+		return fgPGID == shellPID
+	}
+	if snap := s.osc133.snapshot(); snap.Supported {
+		return snap.State == ShellStatePrompt || snap.State == ShellStateInput
+	}
+	return false
+}
+
+// IsCommandRunning reports whether a foreground command or child program is
+// actively running inside the terminal (false when idle at a shell prompt or
+// when a newly opened shell has not yet launched any child process).
+func (s *Session) IsCommandRunning() bool {
+	if s == nil {
+		return false
+	}
+	if s.directProgram {
+		select {
+		case <-s.done:
+			return false
+		default:
+			return true
+		}
+	}
+	if fgPGID, shellPID := s.foregroundAndShellPID(); fgPGID > 0 && shellPID > 0 {
+		return fgPGID != shellPID
+	}
+	if snap := s.osc133.snapshot(); snap.Supported {
+		return snap.State == ShellStateRunning
+	}
+	return false
+}
+
+func (s *Session) Resize(w, h int) error {
+	w = max(1, w)
+	h = max(1, h)
+	if w == s.Width && h == s.Height {
+		return nil
+	}
+	if w > 65535 || h > 65535 {
+		return fmt.Errorf("terminal dimensions too large")
+	}
+	s.Width = w
+	s.Height = h
+	s.NoteInteraction()
+	s.vtLifeMu.Lock()
+	if !s.vtClosed && s.VT != nil {
+		oldW, oldH := s.VT.Width(), s.VT.Height()
+		if oldW > 0 && oldH > 0 && oldW != w && !s.AltScreenActive() {
+			s.reflowPrimaryScreen(oldW, oldH, w, h)
+		} else {
+			s.VT.Resize(w, h)
+		}
+	}
+	s.vtLifeMu.Unlock()
+	s.bumpFeedSeq()
+	s.fdMu.RLock()
+	closed := s.fdClosed
+	backend := s.backend
+	s.fdMu.RUnlock()
+	if closed {
+		return nil
+	}
+	if backend != nil {
+		return backend.Resize(w, h)
+	}
+	return s.resizeLocalPTY(w, h)
+}
+
+func (s *Session) beginDetachIO() {
+	s.once.Do(func() {
+		close(s.sendStop)
+		s.outMu.Lock()
+		s.outClosed = true
+		s.outBuf = nil
+		s.outPending = false
+		s.outCond.Broadcast()
+		s.outMu.Unlock()
+		s.closeRawSubscribers()
+
+		if s.backend != nil {
+			s.fdMu.Lock()
+			s.fdClosed = true
+			s.fdMu.Unlock()
+			_ = s.backend.Close()
+		} else {
+			s.detachLocalPTY()
+		}
+
+		// Close the VT input pipe so inputLoop's vt.Read unblocks promptly;
+		// waiting on inputDone/sendDone and closing s.VT happens in reapProcess
+		// after process teardown begins so CloseAsync never blocks the UI thread
+		// on a pending PTY Write.
+		if pipe, ok := s.VT.InputPipe().(io.Closer); ok {
+			_ = pipe.Close()
+		}
+	})
+}
+
+type sessionMember struct {
+	pid       int
+	ppid      int
+	pgrp      int
+	startTime int64 // opaque per-OS kernel creation timestamp (0 if unavailable)
+	ttyDev    int64 // controlling terminal device ID (<=0 if none/unavailable)
+}
+
+// filterConfirmedSessionMembers verifies that current members of session sid
+// still belong to the original terminal session after its shell leader already
+// exited. It rejects the session if pid==sid reappeared (leader PID recycled)
+// or if no member matches either a recorded (pid, startTime) survivor or the
+// original PTY controlling terminal device.
+func filterConfirmedSessionMembers(sid int, members []sessionMember, knownSurvivors map[int]int64, knownTTYDev int64) []sessionMember {
+	if sid <= 0 || len(members) == 0 || len(knownSurvivors) == 0 {
+		return nil
+	}
+	confirmed := false
+	for _, m := range members {
+		if m.pid == sid {
+			return nil
+		}
+		if wantStart, ok := knownSurvivors[m.pid]; ok && wantStart > 0 && m.startTime == wantStart {
+			confirmed = true
+		} else if knownTTYDev > 0 && m.ttyDev == knownTTYDev {
+			confirmed = true
+		}
+	}
+	if !confirmed {
+		return nil
+	}
+	return members
+}
+
+func orderSessionMembersParentsFirst(members []sessionMember) []sessionMember {
+	if len(members) <= 1 {
+		return members
+	}
+	byPID := make(map[int]sessionMember, len(members))
+	for _, m := range members {
+		byPID[m.pid] = m
+	}
+	depth := func(pid int) int {
+		d := 0
+		cur := pid
+		for d < len(members) {
+			m, ok := byPID[cur]
+			if !ok || m.ppid <= 0 || m.ppid == cur {
+				break
+			}
+			if _, parentInSession := byPID[m.ppid]; !parentInSession {
+				break
+			}
+			cur = m.ppid
+			d++
+		}
+		return d
+	}
+	ordered := append([]sessionMember(nil), members...)
+	sort.Slice(ordered, func(i, j int) bool {
+		di, dj := depth(ordered[i].pid), depth(ordered[j].pid)
+		if di != dj {
+			return di < dj
+		}
+		return ordered[i].pid < ordered[j].pid
+	})
+	return ordered
+}
+
+func activeSessionMembers(sid int, shellExited bool) []sessionMember {
+	members := listSessionMembers(sid)
+	if len(members) == 0 {
+		return nil
+	}
+	if shellExited {
+		for _, m := range members {
+			if m.pid == sid {
+				return nil
+			}
+		}
+	}
+	return members
+}
+
+func (s *Session) reapProcess() {
+	s.reapOnce.Do(func() {
+		defer close(s.reapDone)
+		if s.backend != nil {
+			select {
+			case <-s.done:
+			case <-time.After(time.Second):
+			}
+		} else {
+			s.reapLocalPTY()
+		}
+		<-s.inputDone
+		<-s.sendDone
+		s.vtLifeMu.Lock()
+		if !s.vtClosed && s.VT != nil {
+			s.vtClosed = true
+			_ = s.VT.Close()
+		}
+		s.vtLifeMu.Unlock()
+	})
+}
+
+// Close detaches I/O, closes the VT emulator, and synchronously waits for the
+// shell process group to exit (escalating to SIGKILL/Job termination after 500ms).
+func (s *Session) Close() {
+	if s == nil {
+		return
+	}
+	s.beginDetachIO()
+	s.reapProcess()
+}
+
+// CloseAsync immediately initiates non-blocking I/O teardown so the UI stays
+// responsive, then finishes process reaping, I/O goroutine drain, and VT close
+// in the background. The returned channel closes once teardown finishes.
+func (s *Session) CloseAsync() <-chan struct{} {
+	if s == nil {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	s.beginDetachIO()
+	go s.reapProcess()
+	return s.reapDone
+}

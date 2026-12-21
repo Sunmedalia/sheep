@@ -1,0 +1,562 @@
+@import "tailwindcss";
+@import "@xterm/xterm/css/xterm.css";
+
+:root {
+  /* Default studio theme: Mist & Navy (cool mist canvas + deep architectural navy chrome) */
+  --bg: #f1f3f7;
+  --surface: #ffffff;
+  --raised: #f3f5f9;
+  --chrome: #142138;
+  --fg: #182234;
+  --muted: #4d5b73;
+  --disabled: #6c7a91;
+  --accent: #2563eb;
+  --accent-2: #d97706;
+  --on-accent: #ffffff;
+  --border: #d4dce8;
+  --border-focus: #2563eb;
+  --selection: #dce8fa;
+  --success: #157a4b;
+  --warning: #a35700;
+  --danger: #c42b3b;
+  --info: #1668a8;
+  --diff-add-bg: #dcf2e6;
+  --diff-add-fg: #115d38;
+  --diff-del-bg: #fae2e4;
+  --diff-del-fg: #9e1f2d;
+
+  /* Dual-tone studio zone tokens */
+  --canvas-bg: #e8ecf3;
+  --sidebar-bg: #16243d;
+  --sidebar-surface: #1e3050;
+  --sidebar-fg: #e9f0fa;
+  --sidebar-muted: #9db1cf;
+  --sidebar-border: #273b5e;
+  --sidebar-active: #243a61;
+  --sidebar-accent: #6ba3ff;
+  --rail-bg: #101b2e;
+  --rail-fg: #a8bbd8;
+  --rail-active: #1f3254;
+  --topbar-bg: #142138;
+  --topbar-fg: #edf3fc;
+  --topbar-muted: #9bb0cf;
+  --topbar-border: #233657;
+  --topbar-active: #213558;
+
+  --ansi-0: #182234;
+  --ansi-1: #c42b3b;
+  --ansi-2: #157a4b;
+  --ansi-3: #945000;
+  --ansi-4: #1e56b8;
+  --ansi-5: #7a3eb1;
+  --ansi-6: #0e6b78;
+  --ansi-7: #4e5b70;
+  --ansi-8: #5c697e;
+  --ansi-9: #a6202e;
+  --ansi-10: #10603a;
+  --ansi-11: #7a4200;
+  --ansi-12: #174696;
+  --ansi-13: #642e96;
+  --ansi-14: #0a5863;
+  --ansi-15: #24324a;
+
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", "Maple Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Balanced density tokens (default) */
+  --topbar-h: 44px;
+  --statusbar-h: 28px;
+  --pane-header-h: 36px;
+  --row-h: 30px;
+  --rail-w: 48px;
+  --ui-fs: 13px;
+  --ui-fs-sm: 11.5px;
+  --pad-x: 12px;
+  --pad-y: 9px;
+  --gap: 8px;
+  --msg-pad: 12px 16px;
+  --msg-gap: 14px;
+  --radius: 11px;
+  --radius-sm: 7px;
+  --radius-pane: 12px;
+  --radius-modal: 16px;
+  --radius-pill: 999px;
+
+  /* Studio material tokens */
+  --shell-bg: var(--canvas-bg);
+  --glass-chrome: color-mix(in srgb, var(--topbar-bg) 92%, transparent);
+  --glass-sidebar: color-mix(in srgb, var(--sidebar-bg) 94%, transparent);
+  --glass-rail: color-mix(in srgb, var(--rail-bg) 96%, transparent);
+  --glass-pane: color-mix(in srgb, var(--surface) 92%, transparent);
+  --glass-pane-header: color-mix(in srgb, var(--raised) 86%, transparent);
+  --glass-sheet: color-mix(in srgb, var(--surface) 94%, transparent);
+  --glass-pill: color-mix(in srgb, var(--raised) 88%, transparent);
+  --glass-composer: color-mix(in srgb, var(--surface) 96%, transparent);
+  --glass-border: color-mix(in srgb, var(--fg) 11%, transparent);
+  --glass-border-strong: color-mix(in srgb, var(--fg) 18%, transparent);
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 -1px 0 rgba(255, 255, 255, 0.02);
+  --glass-blur: blur(22px) saturate(165%);
+  --glass-blur-heavy: blur(32px) saturate(180%);
+  --pane-shadow: 0 8px 24px rgba(0, 0, 0, 0.22), 0 1px 2px rgba(0, 0, 0, 0.14);
+  --pane-focus-shadow: 0 0 0 1px color-mix(in srgb, var(--border-focus) 58%, transparent), 0 12px 30px rgba(0, 0, 0, 0.26);
+  --sheet-shadow: 0 24px 64px rgba(0, 0, 0, 0.36), 0 4px 16px rgba(0, 0, 0, 0.18);
+  --menu-shadow: 0 14px 36px rgba(15, 23, 42, 0.28), 0 2px 8px rgba(15, 23, 42, 0.14);
+}
+
+:root[data-tone="light"] {
+  --glass-pane: color-mix(in srgb, var(--surface) 95%, transparent);
+  --glass-pane-header: color-mix(in srgb, var(--raised) 92%, transparent);
+  --glass-sheet: color-mix(in srgb, var(--surface) 97%, transparent);
+  --glass-composer: var(--surface);
+  --glass-border: color-mix(in srgb, var(--fg) 10%, var(--border));
+  --glass-border-strong: color-mix(in srgb, var(--fg) 16%, var(--border));
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.78), inset 0 -1px 0 rgba(15, 23, 42, 0.03);
+  --pane-shadow: 0 6px 20px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --pane-focus-shadow: 0 0 0 1px color-mix(in srgb, var(--border-focus) 48%, transparent), 0 10px 26px rgba(15, 23, 42, 0.11);
+  --sheet-shadow: 0 24px 58px rgba(15, 23, 42, 0.18), 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-tone="dark"] {
+  --glass-pane: color-mix(in srgb, var(--surface) 84%, transparent);
+  --glass-pane-header: color-mix(in srgb, var(--raised) 76%, transparent);
+  --glass-sheet: color-mix(in srgb, var(--surface) 88%, transparent);
+  --glass-composer: color-mix(in srgb, var(--surface) 90%, transparent);
+}
+
+/* Native macOS desktop translucency tuned to preserve dual-tone contrast */
+:root[data-desktop="darwin"][data-material="liquid-glass"] {
+  --shell-bg: transparent;
+  --glass-chrome: color-mix(in srgb, var(--topbar-bg) 84%, transparent);
+  --glass-sidebar: color-mix(in srgb, var(--sidebar-bg) 82%, transparent);
+  --glass-rail: color-mix(in srgb, var(--rail-bg) 88%, transparent);
+  --glass-pane: color-mix(in srgb, var(--surface) 84%, transparent);
+  --glass-pane-header: color-mix(in srgb, var(--raised) 72%, transparent);
+  --glass-sheet: color-mix(in srgb, var(--surface) 86%, transparent);
+  --glass-composer: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+
+:root[data-material="frosted"] {
+  --glass-chrome: color-mix(in srgb, var(--topbar-bg) 94%, transparent);
+  --glass-sidebar: color-mix(in srgb, var(--sidebar-bg) 95%, transparent);
+  --glass-rail: color-mix(in srgb, var(--rail-bg) 97%, transparent);
+  --glass-pane: color-mix(in srgb, var(--surface) 94%, transparent);
+  --glass-pane-header: color-mix(in srgb, var(--raised) 90%, transparent);
+  --glass-sheet: color-mix(in srgb, var(--surface) 95%, transparent);
+  --glass-composer: color-mix(in srgb, var(--surface) 96%, transparent);
+  --glass-blur: blur(16px) saturate(140%);
+  --glass-blur-heavy: blur(24px) saturate(155%);
+}
+
+:root[data-material="solid"] {
+  --shell-bg: var(--canvas-bg);
+  --glass-chrome: var(--topbar-bg);
+  --glass-sidebar: var(--sidebar-bg);
+  --glass-rail: var(--rail-bg);
+  --glass-pane: var(--surface);
+  --glass-pane-header: var(--raised);
+  --glass-sheet: var(--surface);
+  --glass-pill: var(--raised);
+  --glass-composer: var(--surface);
+  --glass-border: var(--border);
+  --glass-border-strong: var(--border);
+  --glass-specular: none;
+  --glass-blur: none;
+  --glass-blur-heavy: none;
+  --pane-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --pane-focus-shadow: 0 0 0 1.5px color-mix(in srgb, var(--border-focus) 72%, transparent);
+  --sheet-shadow: 0 20px 50px rgba(0, 0, 0, 0.28);
+}
+
+:root[data-density="compact"] {
+  --topbar-h: 38px;
+  --statusbar-h: 24px;
+  --pane-header-h: 31px;
+  --row-h: 26px;
+  --rail-w: 44px;
+  --ui-fs: 12px;
+  --ui-fs-sm: 10.5px;
+  --pad-x: 9px;
+  --pad-y: 6px;
+  --gap: 6px;
+  --msg-pad: 9px 12px;
+  --msg-gap: 10px;
+  --radius: 9px;
+  --radius-sm: 6px;
+  --radius-pane: 10px;
+  --radius-modal: 14px;
+}
+
+:root[data-density="comfortable"] {
+  --topbar-h: 48px;
+  --statusbar-h: 30px;
+  --pane-header-h: 40px;
+  --row-h: 34px;
+  --rail-w: 52px;
+  --ui-fs: 14px;
+  --ui-fs-sm: 12px;
+  --pad-x: 14px;
+  --pad-y: 11px;
+  --gap: 10px;
+  --msg-pad: 15px 18px;
+  --msg-gap: 16px;
+  --radius: 13px;
+  --radius-sm: 8px;
+  --radius-pane: 14px;
+  --radius-modal: 18px;
+}
+
+/* Match macOS MacTitleBarHiddenInset traffic-light centerline (y ≈ 25.5px) across all densities */
+:root[data-desktop="darwin"],
+:root[data-desktop="darwin"][data-density="compact"],
+:root[data-desktop="darwin"][data-density="balanced"],
+:root[data-desktop="darwin"][data-density="comfortable"] {
+  --topbar-h: 52px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--shell-bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: var(--ui-fs);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Wails v3 native macOS window dragging */
+.dodo-drag-region {
+  --wails-draggable: drag;
+  -webkit-app-region: drag;
+}
+.dodo-no-drag {
+  --wails-draggable: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+/* Dual-tone studio zone primitives */
+.dodo-topbar {
+  background: var(--glass-chrome);
+  color: var(--topbar-fg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border-bottom: 1px solid var(--topbar-border);
+}
+
+.dodo-rail {
+  background: var(--glass-rail);
+  color: var(--rail-fg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border-right: 1px solid var(--sidebar-border);
+}
+
+.dodo-sidebar {
+  background: var(--glass-sidebar);
+  color: var(--sidebar-fg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border-right: 1px solid var(--sidebar-border);
+}
+
+.dodo-statusbar {
+  background: var(--glass-chrome);
+  color: var(--topbar-muted);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border-top: 1px solid var(--topbar-border);
+}
+
+.dodo-canvas {
+  background:
+    radial-gradient(900px 520px at 8% 0%, color-mix(in srgb, var(--accent) 5%, transparent), transparent 60%),
+    radial-gradient(760px 460px at 96% 100%, color-mix(in srgb, var(--accent-2) 5%, transparent), transparent 58%),
+    var(--canvas-bg);
+}
+
+:root[data-material="solid"] .dodo-canvas {
+  background: var(--canvas-bg);
+}
+
+/* Legacy chrome aliases kept for modals/drawers */
+.dodo-glass-chrome {
+  background: var(--glass-chrome);
+  color: var(--topbar-fg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+}
+
+.dodo-glass-sidebar {
+  background: var(--glass-sidebar);
+  color: var(--sidebar-fg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border-right: 1px solid var(--sidebar-border);
+}
+
+.dodo-glass-pane {
+  background: var(--glass-pane);
+  color: var(--fg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-pane);
+  box-shadow: var(--pane-shadow), var(--glass-specular);
+  transition: box-shadow 170ms cubic-bezier(0.22, 1, 0.36, 1), border-color 170ms ease;
+}
+
+.dodo-glass-pane-focused {
+  border-color: color-mix(in srgb, var(--border-focus) 58%, var(--glass-border-strong));
+  box-shadow: var(--pane-focus-shadow), var(--glass-specular);
+}
+
+.dodo-glass-pane-focused::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 14px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent-2) 85%, var(--accent)));
+  z-index: 5;
+  pointer-events: none;
+  opacity: 0.9;
+}
+
+.dodo-glass-pane-header {
+  background: var(--glass-pane-header);
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.dodo-glass-sheet {
+  background: var(--glass-sheet);
+  color: var(--fg);
+  backdrop-filter: var(--glass-blur-heavy);
+  -webkit-backdrop-filter: var(--glass-blur-heavy);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-modal);
+  box-shadow: var(--sheet-shadow), var(--glass-specular);
+  animation: dodo-pop-in 165ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dodo-glass-pill {
+  background: var(--glass-pill);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-specular);
+}
+
+.dodo-glass-composer {
+  background: var(--glass-composer);
+  backdrop-filter: var(--glass-blur-heavy);
+  -webkit-backdrop-filter: var(--glass-blur-heavy);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: 15px;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.08), var(--glass-specular);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+:root[data-tone="dark"] .dodo-glass-composer {
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28), var(--glass-specular);
+}
+.dodo-glass-composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--glass-border-strong));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent), 0 12px 28px rgba(15, 23, 42, 0.12), var(--glass-specular);
+}
+
+.dodo-context-menu {
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--menu-shadow);
+  animation: dodo-menu-in 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+}
+
+@keyframes dodo-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes dodo-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes dodo-slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(22px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.dodo-slide-right {
+  animation: dodo-slide-in-right 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes dodo-shimmer {
+  0% { opacity: 0.55; }
+  50% { opacity: 1; }
+  100% { opacity: 0.55; }
+}
+.dodo-shimmer {
+  animation: dodo-shimmer 1.6s ease-in-out infinite;
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+  font-variant-ligatures: contextual;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--fg) 18%, transparent);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--fg) 30%, transparent);
+}
+.dodo-sidebar ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--sidebar-fg) 18%, transparent);
+}
+.dodo-sidebar ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--sidebar-fg) 32%, transparent);
+}
+
+/* Subtle pulse for running agents */
+@keyframes dodo-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+.dodo-pulse {
+  animation: dodo-pulse 1.5s ease-in-out infinite;
+}
+
+/* Markdown styling inside Agent pane */
+.dodo-md {
+  color: var(--fg);
+  font-size: var(--ui-fs);
+  line-height: 1.62;
+  word-break: break-word;
+}
+.dodo-md p { margin: 0.45em 0; }
+.dodo-md p:first-child { margin-top: 0; }
+.dodo-md p:last-child { margin-bottom: 0; }
+.dodo-md h1, .dodo-md h2, .dodo-md h3 {
+  font-weight: 600;
+  margin: 0.85em 0 0.35em;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+.dodo-md h1 { font-size: 1.25em; }
+.dodo-md h2 { font-size: 1.12em; }
+.dodo-md h3 { font-size: 1.04em; }
+.dodo-md ul, .dodo-md ol {
+  margin: 0.4em 0;
+  padding-left: 1.35em;
+}
+.dodo-md ul { list-style: disc; }
+.dodo-md ol { list-style: decimal; }
+.dodo-md li { margin: 0.2em 0; }
+.dodo-md a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dodo-md blockquote {
+  border-left: 3px solid var(--accent-2);
+  margin: 0.55em 0;
+  padding: 0.25em 0.9em;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--raised) 70%, transparent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+.dodo-md code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: color-mix(in srgb, var(--raised) 92%, var(--border) 8%);
+  padding: 1.5px 5.5px;
+  border-radius: 5px;
+  border: 1px solid var(--glass-border);
+}
+.dodo-md pre {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  overflow-x: auto;
+}
+.dodo-md pre code {
+  display: block;
+  padding: 12px 14px;
+  background: transparent;
+  border: none;
+  font-size: 12px;
+  line-height: 1.52;
+}
+.dodo-md table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.55em 0;
+  font-size: 0.92em;
+}
+.dodo-md th, .dodo-md td {
+  border: 1px solid var(--glass-border);
+  padding: 6px 10px;
+  text-align: left;
+}
+.dodo-md th {
+  background: color-mix(in srgb, var(--raised) 90%, transparent);
+  font-weight: 600;
+}
+
+/* Rounded translucent terminal viewport */
+.dodo-xterm-host {
+  width: 100%;
+  height: 100%;
+  padding: 8px 10px;
+  background: transparent;
+}
+.dodo-xterm-host .xterm {
+  height: 100%;
+}
+.dodo-xterm-host .xterm-viewport {
+  background: transparent !important;
+}
