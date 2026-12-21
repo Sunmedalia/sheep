@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react'
-import { ArrowUpRight, ChevronDown, ChevronRight, ShieldAlert, X } from 'lucide-react'
+import React, { useState } from 'react'
+import { ArrowUpRight, CheckCircle2, ChevronDown, ChevronRight, ShieldAlert, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { EmptyState } from '../shared/EmptyState'
 
 export const PermissionDrawer: React.FC = () => {
   const {
@@ -22,15 +23,6 @@ export const PermissionDrawer: React.FC = () => {
     })),
   )
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
-
-  useEffect(() => {
-    if (!permissionDrawerOpen) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPermissionDrawerOpen(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [permissionDrawerOpen, setPermissionDrawerOpen])
 
   if (!permissionDrawerOpen) return null
   const perms = snapshot?.permissions || []
@@ -70,9 +62,11 @@ export const PermissionDrawer: React.FC = () => {
 
         <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5">
           {perms.length === 0 ? (
-            <div className="text-center py-12 text-[13px]" style={{ color: 'var(--muted)' }}>
-              All clear — no agents waiting on approval.
-            </div>
+            <EmptyState
+              icon={<CheckCircle2 size={22} style={{ color: 'var(--success)' }} />}
+              title="All clear"
+              description="No agents are currently waiting for approval."
+            />
           ) : (
             perms.map((p) => {
               const isExp = !!expanded[p.id]
@@ -84,7 +78,9 @@ export const PermissionDrawer: React.FC = () => {
                   className="rounded-[var(--radius)] p-3 flex flex-col gap-2"
                   style={{
                     background: 'var(--bg)',
-                    border: `1px solid color-mix(in srgb, ${riskColor} 45%, var(--border))`,
+                    border: `1px solid color-mix(in srgb, ${riskColor} 38%, var(--border))`,
+                    borderLeftWidth: 3,
+                    borderLeftColor: riskColor,
                   }}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -148,7 +144,7 @@ export const PermissionDrawer: React.FC = () => {
                           type="button"
                           onClick={() => void approvePermission(p.paneUid, p.id, 'allow')}
                           className="flex-1 h-7 rounded-[var(--radius-sm)] text-[11.5px] font-semibold"
-                          style={{ background: 'var(--success)', color: '#0f1412' }}
+                          style={{ background: 'var(--success)', color: 'var(--on-success)' }}
                         >
                           Allow Once
                         </button>
@@ -177,7 +173,7 @@ export const PermissionDrawer: React.FC = () => {
                           type="button"
                           onClick={() => void sendPTYInput(p.paneUid, 'y\r')}
                           className="flex-1 h-7 rounded-[var(--radius-sm)] text-[11.5px] font-semibold"
-                          style={{ background: 'var(--success)', color: '#0f1412' }}
+                          style={{ background: 'var(--success)', color: 'var(--on-success)' }}
                         >
                           Send y + Enter
                         </button>

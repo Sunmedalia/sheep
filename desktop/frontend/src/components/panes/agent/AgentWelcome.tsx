@@ -52,12 +52,19 @@ export const AgentWelcome: React.FC<AgentWelcomeProps> = ({
   return (
     <div className="my-auto max-w-2xl w-full mx-auto flex flex-col items-center gap-6 py-8 px-2">
       <div className="flex flex-col items-center text-center gap-2">
-        <img
-          src="/icon.png"
-          alt="Sheep"
-          className="w-12 h-12 rounded-[13px] shadow-sm select-none"
-        />
-        <h2 className="text-[20px] font-semibold tracking-tight mt-1">Start with Sheep</h2>
+        <div
+          className="relative p-1.5 rounded-[18px]"
+          style={{
+            background: 'radial-gradient(circle, color-mix(in srgb, var(--accent) 20%, transparent), transparent 72%)',
+          }}
+        >
+          <img
+            src="/icon.png"
+            alt="Sheep"
+            className="w-12 h-12 rounded-[13px] shadow-md select-none"
+          />
+        </div>
+        <h2 className="text-[20px] font-semibold tracking-tight mt-0.5">Start with Sheep</h2>
         <div className="flex items-center gap-2 flex-wrap justify-center text-[11.5px]" style={{ color: 'var(--muted)' }}>
           {workspaceTitle && (
             <span

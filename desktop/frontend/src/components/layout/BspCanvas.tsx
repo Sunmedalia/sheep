@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Layers } from 'lucide-react'
+import { Layers, Sparkles, Terminal, Trash2 } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import type { GUILayoutNode, GUIPaneInfo, GUIWorkspaceTabInfo } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { EmptyState } from '../shared/EmptyState'
 import { AgentPane } from '../panes/AgentPane'
 import { DiffPane } from '../panes/DiffPane'
 import { FilesPane } from '../panes/FilesPane'
@@ -18,15 +19,22 @@ interface BspCanvasProps {
 }
 
 export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
-  const { focusPane, setLayoutRatio, dockPane } = useWorkbenchStore(
+  const { focusPane, setLayoutRatio, dockPane, splitPane, newTab, killPane } = useWorkbenchStore(
     useShallow((s) => ({
       focusPane: s.focusPane,
       setLayoutRatio: s.setLayoutRatio,
       dockPane: s.dockPane,
+      splitPane: s.splitPane,
+      newTab: s.newTab,
+      killPane: s.killPane,
     })),
   )
   const [draggingUID, setDraggingUID] = useState<string | null>(null)
   const [ratioOverrides, setRatioOverrides] = useState<Record<string, number>>({})
+
+  useEffect(() => {
+    setRatioOverrides({})
+  }, [workspaceId, tab.id])
 
   const panesByID = useMemo(() => {
     const map = new Map<number, GUIPaneInfo>()
@@ -52,10 +60,21 @@ export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
         return <SettingsPane key={pane.uid} />
       default:
         return (
-          <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-6" style={{ background: 'var(--bg)', color: 'var(--muted)' }}>
-            <Layers size={20} style={{ color: 'var(--accent)' }} />
-            <div className="text-[13px] font-medium" style={{ color: 'var(--fg)' }}>{pane.title || pane.kind}</div>
-            <div className="text-[11.5px]">Unsupported pane kind: {pane.kind}</div>
+          <div className="w-full h-full flex items-center justify-center" style={{ background: 'var(--bg)' }}>
+            <EmptyState
+              compact
+              icon={<Layers size={20} />}
+              title={pane.title || pane.kind}
+              description={`Unsupported pane kind: ${pane.kind}`}
+              actions={[
+                {
+                  label: 'Close Pane',
+                  variant: 'secondary',
+                  icon: <Trash2 size={13} />,
+                  onClick: () => void killPane(pane.uid),
+                },
+              ]}
+            />
           </div>
         )
     }
@@ -98,8 +117,25 @@ export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
 
   if (!tab.layout) {
     return (
-      <div className="dodo-canvas w-full h-full flex items-center justify-center text-[13px]" style={{ color: 'var(--muted)' }}>
-        No visible panes in this tab.
+      <div className="dodo-canvas w-full h-full flex items-center justify-center">
+        <EmptyState
+          icon={<Layers size={22} />}
+          title="Empty canvas"
+          description="Launch an Agent or Terminal pane to populate this tab."
+          actions={[
+            {
+              label: 'New Agent',
+              icon: <Sparkles size={14} />,
+              onClick: () => void splitPane('horizontal', 'agent'),
+            },
+            {
+              label: 'New Terminal',
+              variant: 'secondary',
+              icon: <Terminal size={14} />,
+              onClick: () => void newTab('terminal'),
+            },
+          ]}
+        />
       </div>
     )
   }

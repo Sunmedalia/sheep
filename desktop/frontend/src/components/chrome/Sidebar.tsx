@@ -45,7 +45,41 @@ import type {
   SidebarMode,
 } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { isIMEComposing } from '../../utils/ime'
 import type { ContextMenuItem } from '../shared/ContextMenu'
+import { FileTypeIcon } from '../shared/FileTypeIcon'
+
+function groupMonogramColor(name: string): string {
+  const palette = ['#3b82f6', '#8b5cf6', '#ec4899', '#14b8a6', '#f59e0b', '#10b981', '#6366f1', '#f97316']
+  let hash = 0
+  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0
+  return palette[Math.abs(hash) % palette.length]
+}
+
+function renderDiffBars(added: number, removed: number) {
+  const total = added + removed
+  const boxes = 5
+  const addCount = total === 0 ? 0 : Math.min(boxes, Math.max(added > 0 ? 1 : 0, Math.round((added / total) * boxes)))
+  const delCount = total === 0 ? 0 : Math.min(boxes - addCount, Math.max(removed > 0 ? 1 : 0, Math.round((removed / total) * boxes)))
+  return (
+    <span className="inline-flex items-center gap-[2px] shrink-0" aria-hidden="true">
+      {Array.from({ length: boxes }).map((_, i) => (
+        <span
+          key={i}
+          className="w-[4.5px] h-[4.5px] rounded-[1px]"
+          style={{
+            background:
+              i < addCount
+                ? 'var(--success)'
+                : i < addCount + delCount
+                  ? 'var(--danger)'
+                  : 'color-mix(in srgb, var(--sidebar-muted) 30%, transparent)',
+          }}
+        />
+      ))}
+    </span>
+  )
+}
 
 function statePriority(p: GUIPaneInfo): number {
   if (p.blocked || p.state === 'permission' || p.state === 'blocked' || (p.pendingPermissions || 0) > 0) return 0
@@ -720,7 +754,7 @@ export const Sidebar: React.FC = () => {
                     }`}
                     style={{
                       background: rv.alert ? 'var(--warning)' : 'var(--sidebar-accent)',
-                      color: '#0e1420',
+                      color: rv.alert ? 'var(--on-warning)' : 'var(--rail-bg)',
                     }}
                   >
                     {rv.badge > 99 ? '99' : rv.badge}
@@ -858,12 +892,18 @@ export const Sidebar: React.FC = () => {
                     <div
                       key={ws.id}
                       onContextMenu={(e) => openWorkspaceMenu(e, ws)}
-                      className="rounded-[9px] overflow-hidden transition-colors"
+                      className="relative rounded-[9px] overflow-hidden transition-colors"
                       style={{
                         background: ws.active ? 'var(--sidebar-surface)' : 'transparent',
                         border: ws.active ? '1px solid var(--sidebar-border)' : '1px solid transparent',
                       }}
                     >
+                      {ws.active && (
+                        <span
+                          className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r-full"
+                          style={{ background: 'var(--sidebar-accent)' }}
+                        />
+                      )}
                       <div
                         onClick={() => void switchWorkspace(ws.id)}
                         className="group flex items-center gap-1.5 px-2 cursor-pointer hover:bg-[var(--sidebar-active)]"
@@ -887,10 +927,12 @@ export const Sidebar: React.FC = () => {
                             onClick={(e) => e.stopPropagation()}
                             onChange={(e) => setWsDraft(e.target.value)}
                             onKeyDown={(e) => {
+                              if (isIMEComposing(e)) return
                               if (e.key === 'Enter') {
                                 void renameWorkspace(ws.ref, wsDraft)
                                 setEditingWSId(null)
                               } else if (e.key === 'Escape') {
+                                e.stopPropagation()
                                 setEditingWSId(null)
                               }
                             }}
@@ -975,7 +1017,10 @@ export const Sidebar: React.FC = () => {
 
                       {/* Nested Tabs -> Panes */}
                       {isExp && (
-                        <div className="px-2 pb-1.5 flex flex-col gap-0.5">
+                        <div
+                          className="ml-3.5 pl-1.5 mr-2 mb-1.5 flex flex-col gap-0.5"
+                          style={{ borderLeft: '1px solid color-mix(in srgb, var(--sidebar-border) 85%, transparent)' }}
+                        >
                           {ws.tabs.map((tab) => (
                             <div key={tab.id} className="flex flex-col gap-0.5">
                               {ws.tabs.length > 1 && (
@@ -1014,10 +1059,12 @@ export const Sidebar: React.FC = () => {
                                         onClick={(e) => e.stopPropagation()}
                                         onChange={(e) => setPaneDraft(e.target.value)}
                                         onKeyDown={(e) => {
+                                          if (isIMEComposing(e)) return
                                           if (e.key === 'Enter') {
                                             void renamePane(p.uid, paneDraft)
                                             setEditingPaneUid(null)
                                           } else if (e.key === 'Escape') {
+                                            e.stopPropagation()
                                             setEditingPaneUid(null)
                                           }
                                         }}
@@ -1116,7 +1163,7 @@ export const Sidebar: React.FC = () => {
                                     void approvePermission(pane.uid, pendingPerm.id, 'allow')
                                   }}
                                   className="flex-1 h-6 rounded-[6px] text-[10.5px] font-semibold"
-                                  style={{ background: 'var(--success)', color: '#0e1412' }}
+                                  style={{ background: 'var(--success)', color: 'var(--on-success)' }}
                                 >
                                   Allow
                                 </button>
@@ -1200,7 +1247,7 @@ export const Sidebar: React.FC = () => {
                         )}
                       </>
                     ) : (
-                      <FileCode2 size={12} style={{ color: 'var(--sidebar-muted)' }} className="shrink-0 ml-3" />
+                      <FileTypeIcon name={row.name} size={12} className="ml-3" />
                     )}
                     <span className="truncate font-mono-code">{row.name}</span>
                   </button>
@@ -1267,16 +1314,20 @@ export const Sidebar: React.FC = () => {
                             title="Click to open diff · Right-click for actions"
                           >
                             <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="font-mono-code text-[10px] font-bold shrink-0" style={{ color: badgeColor }}>
+                              <span className="font-mono-code text-[10px] font-bold shrink-0 w-3 text-center" style={{ color: badgeColor }}>
                                 {badge}
                               </span>
+                              <FileTypeIcon name={f.relPath} size={12} />
                               <span className="font-mono-code text-[11.5px] truncate" style={{ color: 'var(--sidebar-fg)' }}>
                                 {f.relPath}
                               </span>
                             </div>
-                            <span className="text-[10px] font-mono-code shrink-0 tabular-nums">
-                              <span style={{ color: 'var(--success)' }}>+{f.added}</span>{' '}
-                              <span style={{ color: 'var(--danger)' }}>-{f.removed}</span>
+                            <span className="inline-flex items-center gap-1.5 shrink-0">
+                              {renderDiffBars(f.added, f.removed)}
+                              <span className="text-[10px] font-mono-code tabular-nums">
+                                <span style={{ color: 'var(--success)' }}>+{f.added}</span>{' '}
+                                <span style={{ color: 'var(--danger)' }}>-{f.removed}</span>
+                              </span>
                             </span>
                           </button>
                         )
@@ -1309,7 +1360,7 @@ export const Sidebar: React.FC = () => {
                       type="button"
                       onClick={() => setNewGroupModalOpen(true)}
                       className="h-7 rounded-[6px] text-[11px] font-semibold"
-                      style={{ background: 'var(--sidebar-accent)', color: '#0e1420' }}
+                      style={{ background: 'var(--sidebar-accent)', color: 'var(--rail-bg)' }}
                     >
                       + New Group
                     </button>
@@ -1345,12 +1396,20 @@ export const Sidebar: React.FC = () => {
                         opacity: g.archived ? 0.65 : 1,
                       }}
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-semibold text-[12px] truncate" style={{ color: 'var(--sidebar-fg)' }}>
-                          #{g.name}
-                        </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="w-5 h-5 rounded-[6px] text-[10px] font-bold flex items-center justify-center shrink-0 uppercase text-white"
+                            style={{ background: groupMonogramColor(g.name) }}
+                          >
+                            {g.name.slice(0, 1)}
+                          </span>
+                          <span className="font-semibold text-[12px] truncate" style={{ color: 'var(--sidebar-fg)' }}>
+                            #{g.name}
+                          </span>
+                        </div>
                         <span
-                          className="px-1.5 py-0.5 rounded text-[9px] uppercase font-semibold"
+                          className="px-1.5 py-0.5 rounded text-[9px] uppercase font-semibold shrink-0"
                           style={{ background: 'var(--rail-bg)', color: 'var(--sidebar-accent)' }}
                         >
                           {g.mode || 'parallel'}

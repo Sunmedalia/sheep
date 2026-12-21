@@ -180,9 +180,23 @@ export const FloatingTerminal: React.FC = () => {
         borderColor: 'color-mix(in srgb, var(--accent) 42%, var(--glass-border-strong))',
       }}
     >
-      {/* Draggable frosted HUD header */}
+      {/* Draggable frosted HUD header (double-click resets centered geometry) */}
       <div
         onPointerDown={startDrag}
+        onDoubleClick={(e) => {
+          if ((e.target as HTMLElement).closest('button')) return
+          const w = Math.max(420, Math.min(window.innerWidth - 32, Math.round((window.innerWidth * (floating.widthPct || 80)) / 100)))
+          const h = Math.max(280, Math.min(window.innerHeight - 64, Math.round((window.innerHeight * (floating.heightPct || 70)) / 100)))
+          const next = {
+            x: Math.max(16, Math.round((window.innerWidth - w) / 2)),
+            y: Math.max(44, Math.round((window.innerHeight - h) / 2)),
+            w,
+            h,
+          }
+          setGeom(next)
+          persistGeom(next)
+        }}
+        title="Drag to move · Double-click to reset position"
         className="h-9 px-3 flex items-center justify-between gap-2 shrink-0 cursor-move select-none"
         style={{ background: 'var(--glass-pane-header)', borderBottom: '1px solid var(--glass-border)' }}
       >
@@ -231,9 +245,15 @@ export const FloatingTerminal: React.FC = () => {
       {/* Bottom-right resize grip */}
       <div
         onPointerDown={startResize}
-        className="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize"
+        className="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize flex items-end justify-end p-0.5 opacity-55 hover:opacity-100 transition-opacity"
         title="Resize"
-      />
+      >
+        <svg width="9" height="9" viewBox="0 0 9 9" fill="none" aria-hidden="true">
+          <circle cx="7.5" cy="7.5" r="1" fill="var(--muted)" />
+          <circle cx="7.5" cy="4" r="1" fill="var(--muted)" />
+          <circle cx="4" cy="7.5" r="1" fill="var(--muted)" />
+        </svg>
+      </div>
     </div>
   )
 }

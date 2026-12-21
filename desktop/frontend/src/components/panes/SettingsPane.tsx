@@ -34,6 +34,7 @@ import type {
 } from '../../api/types'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { ToggleSwitch } from '../shared/ToggleSwitch'
 
 type SettingsSection = 'providers' | 'mcp' | 'nativeHooks' | 'themes' | 'hooks' | 'safety'
 
@@ -332,7 +333,8 @@ export const SettingsPane: React.FC = () => {
       </nav>
 
       {/* Main Content */}
-      <div className="flex-1 min-w-0 overflow-y-auto p-4 flex flex-col gap-4">
+      <div className="flex-1 min-w-0 overflow-y-auto p-5">
+        <div className="max-w-4xl w-full flex flex-col gap-4">
         {section === 'providers' && (
           <>
             <div className="flex items-center justify-between gap-2">
@@ -1002,14 +1004,14 @@ export const SettingsPane: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div className="p-3 rounded-[var(--radius)] flex flex-col gap-2.5" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
                 <div className="text-[12px] font-semibold">Workspace & Agent Safety</div>
-                <label className="flex items-center justify-between text-[12px]">
+                <div className="flex items-center justify-between text-[12px]">
                   <span>Trust Current Folder</span>
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
+                    ariaLabel="Trust Current Folder"
                     checked={snap.folderTrusted}
-                    onChange={(e) => void saveSettings({ trustCurrentFolder: e.target.checked })}
+                    onChange={(checked) => void saveSettings({ trustCurrentFolder: checked })}
                   />
-                </label>
+                </div>
                 <label className="flex items-center justify-between text-[12px]">
                   <span>Default Agent Mode</span>
                   <select
@@ -1050,58 +1052,58 @@ export const SettingsPane: React.FC = () => {
                     <option value="off">off</option>
                   </select>
                 </label>
-                <label className="flex items-center justify-between text-[12px]">
+                <div className="flex items-center justify-between text-[12px]">
                   <span>Require Command Permission</span>
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
+                    ariaLabel="Require Command Permission"
                     checked={snap.requireCommandPermission}
-                    onChange={(e) => void saveSettings({ requireCommandPermission: e.target.checked })}
+                    onChange={(checked) => void saveSettings({ requireCommandPermission: checked })}
                   />
-                </label>
-                <label className="flex items-center justify-between text-[12px]">
+                </div>
+                <div className="flex items-center justify-between text-[12px]">
                   <span>Sandbox Commands</span>
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
+                    ariaLabel="Sandbox Commands"
                     checked={snap.sandboxCommands}
-                    onChange={(e) => void saveSettings({ sandboxCommands: e.target.checked })}
+                    onChange={(checked) => void saveSettings({ sandboxCommands: checked })}
                   />
-                </label>
-                <label className="flex items-center justify-between text-[12px]">
+                </div>
+                <div className="flex items-center justify-between text-[12px]">
                   <span>Auto-Compact</span>
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
+                    ariaLabel="Auto-Compact"
                     checked={snap.autoCompact}
-                    onChange={(e) => void saveSettings({ autoCompact: e.target.checked })}
+                    onChange={(checked) => void saveSettings({ autoCompact: checked })}
                   />
-                </label>
-                <label className="flex items-center justify-between text-[12px]">
+                </div>
+                <div className="flex items-center justify-between text-[12px]">
                   <span>Enable Repo Map</span>
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
+                    ariaLabel="Enable Repo Map"
                     checked={snap.enableRepoMap}
-                    onChange={(e) => void saveSettings({ enableRepoMap: e.target.checked })}
+                    onChange={(checked) => void saveSettings({ enableRepoMap: checked })}
                   />
-                </label>
+                </div>
               </div>
 
               <div className="p-3 rounded-[var(--radius)] flex flex-col gap-2.5" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
                 <div className="text-[12px] font-semibold">Native Web Tools</div>
-                <label className="flex items-center justify-between text-[12px]">
+                <div className="flex items-center justify-between text-[12px]">
                   <span>Web Tools Enabled</span>
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
+                    ariaLabel="Web Tools Enabled"
                     checked={snap.web.enabled}
-                    onChange={(e) => void saveSettings({ webEnabled: e.target.checked })}
+                    onChange={(checked) => void saveSettings({ webEnabled: checked })}
                   />
-                </label>
-                <label className="flex items-center justify-between text-[12px]">
+                </div>
+                <div className="flex items-center justify-between text-[12px]">
                   <span>Require Web Permission</span>
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
+                    ariaLabel="Require Web Permission"
                     checked={snap.web.requirePermission}
-                    onChange={(e) => void saveSettings({ webRequirePermission: e.target.checked })}
+                    onChange={(checked) => void saveSettings({ webRequirePermission: checked })}
                   />
-                </label>
+                </div>
                 <label className="flex items-center justify-between text-[12px]">
                   <span>Max Results (0–10)</span>
                   <input
@@ -1355,9 +1357,9 @@ export const SettingsPane: React.FC = () => {
               <h3 className="text-[13.5px] font-semibold">Discovered Skills ({skills.length})</h3>
               <div className="flex flex-col gap-1.5">
                 {skills.map((sk) => (
-                  <label
+                  <div
                     key={sk.id}
-                    className="p-2.5 rounded-[var(--radius-sm)] flex items-center justify-between gap-3 cursor-pointer"
+                    className="p-2.5 rounded-[var(--radius-sm)] flex items-center justify-between gap-3"
                     style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
                   >
                     <div className="min-w-0 flex-1">
@@ -1369,12 +1371,12 @@ export const SettingsPane: React.FC = () => {
                       </div>
                       {sk.description && <div className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>{sk.description}</div>}
                     </div>
-                    <input
-                      type="checkbox"
+                    <ToggleSwitch
+                      ariaLabel={`Toggle skill ${sk.name || sk.id}`}
                       checked={!sk.disabled}
-                      onChange={(e) => void skillToggle(sk.id, !e.target.checked)}
+                      onChange={(checked) => void skillToggle(sk.id, !checked)}
                     />
-                  </label>
+                  </div>
                 ))}
               </div>
             </div>
@@ -1505,6 +1507,7 @@ export const SettingsPane: React.FC = () => {
             </div>
           </>
         )}
+        </div>
       </div>
     </div>
   )

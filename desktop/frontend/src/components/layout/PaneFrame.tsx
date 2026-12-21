@@ -25,6 +25,7 @@ import {
 import { revealInFinder } from '../../api/desktop'
 import type { GUIPaneInfo } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { isIMEComposing } from '../../utils/ime'
 import type { ContextMenuItem } from '../shared/ContextMenu'
 
 export type DockZone = 'left' | 'right' | 'top' | 'bottom' | 'swap'
@@ -259,11 +260,13 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
               onChange={(e) => setTitleDraft(e.target.value)}
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => {
+                if (isIMEComposing(e)) return
                 if (e.key === 'Enter') {
                   e.preventDefault()
                   void renamePane(pane.uid, titleDraft)
                   setEditingTitle(false)
                 } else if (e.key === 'Escape') {
+                  e.stopPropagation()
                   setEditingTitle(false)
                 }
               }}

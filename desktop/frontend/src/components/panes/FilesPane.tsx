@@ -22,6 +22,7 @@ import type {
 } from '../../api/types'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { FileTypeIcon } from '../shared/FileTypeIcon'
 import { ResizableSplit } from '../shared/ResizableSplit'
 import { SyntaxLine } from '../shared/SyntaxLine'
 
@@ -248,7 +249,7 @@ export const FilesPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                   )}
                 </>
               ) : (
-                <FileCode2 size={12} style={{ color: 'var(--disabled)' }} className="shrink-0 ml-3" />
+                <FileTypeIcon name={row.name} size={12} className="ml-3" />
               )}
               <span className="truncate font-mono-code">{row.name}</span>
             </button>
@@ -269,12 +270,34 @@ export const FilesPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         className="h-9 px-3 flex items-center justify-between gap-2 shrink-0"
         style={{ background: 'var(--raised)', borderBottom: '1px solid var(--border)' }}
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="font-mono-code text-[12px] font-medium truncate">
-            {file?.relPath || 'Select a file'}
-          </span>
+        <div className="flex items-center gap-1.5 min-w-0">
+          {file?.relPath ? (
+            <>
+              <FileTypeIcon name={file.relPath} size={13} />
+              <div className="flex items-center gap-1 min-w-0 overflow-hidden font-mono-code text-[11.5px]">
+                {file.relPath.split('/').map((seg, i, arr) => {
+                  const isLast = i === arr.length - 1
+                  return (
+                    <React.Fragment key={`${seg}-${i}`}>
+                      {i > 0 && <ChevronRight size={10} className="shrink-0 opacity-45" style={{ color: 'var(--muted)' }} />}
+                      <span
+                        className={isLast ? 'font-semibold truncate' : 'truncate hidden sm:inline'}
+                        style={{ color: isLast ? 'var(--fg)' : 'var(--muted)' }}
+                      >
+                        {seg}
+                      </span>
+                    </React.Fragment>
+                  )
+                })}
+              </div>
+            </>
+          ) : (
+            <span className="font-mono-code text-[12px] font-medium truncate" style={{ color: 'var(--muted)' }}>
+              Select a file
+            </span>
+          )}
           {file?.lines.length ? (
-            <span className="text-[10.5px] tabular-nums" style={{ color: 'var(--muted)' }}>
+            <span className="text-[10.5px] tabular-nums shrink-0 ml-1" style={{ color: 'var(--muted)' }}>
               {file.lines.length} lines{file.truncated ? ' (truncated)' : ''}
             </span>
           ) : null}

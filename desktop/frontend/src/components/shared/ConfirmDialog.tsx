@@ -17,9 +17,11 @@ export const ConfirmDialog: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
+        e.stopPropagation()
         resolveConfirm(false)
       } else if (e.key === 'Enter') {
         e.preventDefault()
+        e.stopPropagation()
         resolveConfirm(true)
       }
     }
@@ -32,6 +34,12 @@ export const ConfirmDialog: React.FC = () => {
   const tone = confirmState.tone || 'danger'
   const color =
     tone === 'danger' ? 'var(--danger)' : tone === 'warning' ? 'var(--warning)' : 'var(--accent)'
+  const onColor =
+    tone === 'danger'
+      ? 'var(--on-danger)'
+      : tone === 'warning'
+        ? 'var(--on-warning)'
+        : 'var(--on-accent)'
   const Icon =
     tone === 'danger' ? ShieldAlert : tone === 'warning' ? AlertTriangle : HelpCircle
 
@@ -70,27 +78,36 @@ export const ConfirmDialog: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2 pt-1">
-          <button
-            type="button"
-            onClick={() => resolveConfirm(false)}
-            className="h-8 px-3.5 rounded-[var(--radius-sm)] text-[12.5px] font-medium hover:bg-[var(--raised)]"
-            style={{ background: 'transparent', color: 'var(--fg)', border: '1px solid var(--border)' }}
-          >
-            {confirmState.cancelLabel || 'Cancel'}
-          </button>
-          <button
-            type="button"
-            autoFocus
-            onClick={() => resolveConfirm(true)}
-            className="h-8 px-3.5 rounded-[var(--radius-sm)] text-[12.5px] font-semibold hover:brightness-110 transition"
-            style={{
-              background: color,
-              color: tone === 'warning' ? '#101318' : '#ffffff',
-            }}
-          >
-            {confirmState.confirmLabel || 'Confirm'}
-          </button>
+        <div className="flex items-center justify-between gap-2 pt-1">
+          <div className="flex items-center gap-1.5 text-[10.5px]" style={{ color: 'var(--muted)' }}>
+            <kbd className="dodo-kbd">Esc</kbd>
+            <span>Cancel</span>
+            <span className="opacity-40">·</span>
+            <kbd className="dodo-kbd">↵</kbd>
+            <span>Confirm</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => resolveConfirm(false)}
+              className="dodo-focus-ring h-8 px-3.5 rounded-[var(--radius-sm)] text-[12.5px] font-medium hover:bg-[var(--raised)] cursor-pointer"
+              style={{ background: 'transparent', color: 'var(--fg)', border: '1px solid var(--border)' }}
+            >
+              {confirmState.cancelLabel || 'Cancel'}
+            </button>
+            <button
+              type="button"
+              autoFocus
+              onClick={() => resolveConfirm(true)}
+              className="dodo-focus-ring h-8 px-3.5 rounded-[var(--radius-sm)] text-[12.5px] font-semibold hover:brightness-110 transition cursor-pointer"
+              style={{
+                background: color,
+                color: onColor,
+              }}
+            >
+              {confirmState.confirmLabel || 'Confirm'}
+            </button>
+          </div>
         </div>
       </div>
     </div>,

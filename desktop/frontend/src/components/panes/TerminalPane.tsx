@@ -6,6 +6,8 @@ import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
 import {
+  ChevronDown,
+  ChevronUp,
   ClipboardPaste,
   Columns2,
   Copy,
@@ -27,6 +29,7 @@ import { connectPTYStream, type PTYStreamHandle } from '../../api/pty'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { themeToXterm } from '../../theme/applyTheme'
+import { isIMEComposing } from '../../utils/ime'
 
 export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> = ({ pane, embedded }) => {
   const {
@@ -288,10 +291,12 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
                   onClick={(e) => e.stopPropagation()}
                   onChange={(e) => setTabTitleDraft(e.target.value)}
                   onKeyDown={(e) => {
+                    if (isIMEComposing(e)) return
                     if (e.key === 'Enter') {
                       void ptyTabOp('rename', pane.uid, { termTabId: tt.id, title: tabTitleDraft })
                       setRenamingTabId(null)
                     } else if (e.key === 'Escape') {
+                      e.stopPropagation()
                       setRenamingTabId(null)
                     }
                   }}
@@ -361,7 +366,7 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
       {/* Floating frosted glass search pill (never shifts terminal rows) */}
       {searchOpen && (
         <div
-          className="dodo-glass-sheet absolute top-2 right-3 z-20 h-9 w-64 px-3 flex items-center gap-2"
+          className="dodo-glass-sheet absolute top-2 right-3 z-20 h-9 w-72 px-3 flex items-center gap-1.5"
           style={{ borderRadius: 999 }}
         >
           <Search size={12} style={{ color: 'var(--muted)' }} />
@@ -377,20 +382,41 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
                 if (e.shiftKey) searchRef.current?.findPrevious(searchQuery)
                 else searchRef.current?.findNext(searchQuery)
               } else if (e.key === 'Escape') {
+                e.stopPropagation()
                 setSearchOpen(false)
                 termRef.current?.focus()
               }
             }}
             placeholder="Find in terminal..."
-            className="flex-1 bg-transparent outline-none text-[12px] font-mono-code"
+            className="flex-1 min-w-0 bg-transparent outline-none text-[12px] font-mono-code"
             style={{ color: 'var(--fg)' }}
           />
           <button
             type="button"
+            title="Previous match (Shift+Enter)"
+            onClick={() => searchQuery && searchRef.current?.findPrevious(searchQuery)}
+            className="h-5 w-5 rounded-full flex items-center justify-center hover:bg-[var(--raised)] cursor-pointer"
+            style={{ color: 'var(--muted)' }}
+          >
+            <ChevronUp size={13} />
+          </button>
+          <button
+            type="button"
+            title="Next match (Enter)"
+            onClick={() => searchQuery && searchRef.current?.findNext(searchQuery)}
+            className="h-5 w-5 rounded-full flex items-center justify-center hover:bg-[var(--raised)] cursor-pointer"
+            style={{ color: 'var(--muted)' }}
+          >
+            <ChevronDown size={13} />
+          </button>
+          <button
+            type="button"
+            aria-label="Close search"
             onClick={() => {
               setSearchOpen(false)
               termRef.current?.focus()
             }}
+            className="h-5 w-5 rounded-full flex items-center justify-center hover:bg-[var(--raised)] cursor-pointer"
             style={{ color: 'var(--muted)' }}
           >
             <X size={13} />
@@ -419,7 +445,7 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
               type="button"
               onClick={() => void sendPTYInput(pane.uid, 'y\r', activeTabID)}
               className="h-6 px-2 rounded text-[10.5px] font-semibold"
-              style={{ background: 'var(--success)', color: '#0f1412' }}
+              style={{ background: 'var(--success)', color: 'var(--on-success)' }}
             >
               Send y
             </button>
@@ -521,10 +547,19 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
         )}
         {exitedCode !== null && (
           <div
-            className="absolute bottom-2 right-3 px-2.5 py-1 rounded text-[11px] font-mono-code"
-            style={{ background: 'var(--surface)', border: '1px solid var(--danger)', color: 'var(--danger)' }}
+            className="dodo-glass-sheet absolute bottom-2 right-3 z-20 px-2.5 py-1.5 rounded-[9px] text-[11px] font-mono-code flex items-center gap-2"
+            style={{ borderColor: 'color-mix(in srgb, var(--danger) 55%, var(--border))', color: 'var(--danger)' }}
           >
-            Process exited (code {exitedCode})
+            <span>Process exited (code {exitedCode})</span>
+            <button
+              type="button"
+              onClick={() => void respawnPane(pane.uid)}
+              className="h-5 px-2 rounded-[5px] font-sans text-[10.5px] font-semibold inline-flex items-center gap-1 hover:brightness-95 cursor-pointer"
+              style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+            >
+              <RotateCw size={10} />
+              <span>Respawn</span>
+            </button>
           </div>
         )}
       </div>

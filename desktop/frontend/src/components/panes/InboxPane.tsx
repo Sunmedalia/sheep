@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import {
   Check,
   CheckCheck,
@@ -14,9 +16,11 @@ import {
   X,
 } from 'lucide-react'
 import { callRPC } from '../../api/client'
+import { openExternalURL } from '../../api/desktop'
 import type { GUIPaneInfo, InboxMessageDTO, MuxInboxResponseDTO } from '../../api/types'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { EmptyState } from '../shared/EmptyState'
 import { ResizableSplit } from '../shared/ResizableSplit'
 
 type InboxFilter = 'unread' | 'all' | 'hooks' | 'permissions'
@@ -246,7 +250,7 @@ export const InboxPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         className="px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0"
         style={{ background: 'var(--raised)', borderBottom: '1px solid var(--border)' }}
       >
-        <div className="flex items-center gap-1 flex-wrap">
+        <div className="dodo-segmented">
           {(['unread', 'all', 'hooks', 'permissions'] as InboxFilter[]).map((f) => {
             const active = filter === f
             return (
@@ -254,26 +258,22 @@ export const InboxPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                 key={f}
                 type="button"
                 onClick={() => setFilter(f)}
-                className="h-6 px-2 rounded-[var(--radius-sm)] text-[11px] font-medium capitalize transition-colors"
-                style={{
-                  background: active ? 'var(--accent)' : 'var(--raised)',
-                  color: active ? 'var(--on-accent)' : 'var(--muted)',
-                }}
+                className={`dodo-segmented-item capitalize cursor-pointer ${active ? 'dodo-segmented-active' : ''}`}
               >
                 {f}
                 {f === 'unread' && unreadCount > 0 ? ` (${unreadCount})` : ''}
               </button>
             )
           })}
-          <button
-            type="button"
-            onClick={() => setAllWorkspaces((v) => !v)}
-            className="h-6 px-2 rounded-[var(--radius-sm)] text-[10.5px] font-medium"
-            style={{ background: 'var(--bg)', color: 'var(--muted)', border: '1px solid var(--border)' }}
-          >
-            {allWorkspaces ? 'All WS' : 'This WS'}
-          </button>
         </div>
+        <button
+          type="button"
+          onClick={() => setAllWorkspaces((v) => !v)}
+          className="h-6 px-2 rounded-[var(--radius-sm)] text-[10.5px] font-medium cursor-pointer"
+          style={{ background: 'var(--bg)', color: 'var(--muted)', border: '1px solid var(--border)' }}
+        >
+          {allWorkspaces ? 'All WS' : 'This WS'}
+        </button>
 
         <div className="flex items-center gap-1.5">
           <div className="relative">
@@ -398,10 +398,12 @@ export const InboxPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
           primary={
             <div className="h-full overflow-y-auto" style={{ background: 'color-mix(in srgb, var(--raised) 55%, var(--surface))' }}>
               {filtered.length === 0 ? (
-                <div className="p-6 text-center flex flex-col items-center gap-2 text-[12px]" style={{ color: 'var(--muted)' }}>
-                  <InboxIcon size={22} />
-                  <span>{filter === 'unread' ? 'No unread messages' : 'Inbox is empty'}</span>
-                </div>
+                <EmptyState
+                  compact
+                  icon={<InboxIcon size={20} />}
+                  title={filter === 'unread' ? 'Inbox zero' : 'No messages'}
+                  description={filter === 'unread' ? 'You are all caught up on unread notifications.' : 'Messages and hook alerts will appear here.'}
+                />
               ) : (
                 filtered.map((msg) => {
                   const isUnread = isMessageUnread(msg)
@@ -565,10 +567,32 @@ export const InboxPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
               )}
 
               <div
-                className="p-3.5 rounded-[var(--radius)] text-[12.5px] leading-relaxed whitespace-pre-wrap font-sans"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                className="dodo-md p-4 rounded-[var(--radius)] text-[12.5px] leading-relaxed"
+                style={{ background: 'color-mix(in srgb, var(--raised) 35%, var(--surface))', border: '1px solid var(--glass-border)' }}
               >
-                {selected.body || selected.title}
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  components={{
+                    a({ href, children, ...rest }) {
+                      return (
+                        <a
+                          {...rest}
+                          href={href}
+                          onClick={(e) => {
+                            e.preventDefault()
+                            if (href && /^https?:\/\//i.test(href)) {
+                              void openExternalURL(href)
+                            }
+                          }}
+                        >
+                          {children}
+                        </a>
+                      )
+                    },
+                  }}
+                >
+                  {selected.body || selected.title}
+                </ReactMarkdown>
               </div>
 
               {replyOpen && (

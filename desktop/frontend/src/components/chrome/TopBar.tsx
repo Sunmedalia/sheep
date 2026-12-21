@@ -18,6 +18,7 @@ import {
   Pencil,
   Plus,
   Rows2,
+  Search,
   ShieldAlert,
   Sparkles,
   Terminal,
@@ -26,6 +27,7 @@ import {
 } from 'lucide-react'
 import type { DensityMode, GUIThemeDTO } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { isIMEComposing } from '../../utils/ime'
 
 const LAYOUT_PRESETS = [
   { id: 'single', label: 'Single Pane' },
@@ -420,10 +422,12 @@ export const TopBar: React.FC = () => {
                     onClick={(e) => e.stopPropagation()}
                     onChange={(e) => setTabDraft(e.target.value)}
                     onKeyDown={(e) => {
+                      if (isIMEComposing(e)) return
                       if (e.key === 'Enter') {
                         void renameTab(activeWS.ref, tab.ref, tabDraft)
                         setEditingTabId(null)
                       } else if (e.key === 'Escape') {
+                        e.stopPropagation()
                         setEditingTabId(null)
                       }
                     }}
@@ -531,11 +535,11 @@ export const TopBar: React.FC = () => {
           <button
             type="button"
             onClick={() => setPermissionDrawerOpen(true)}
-            className="h-7 px-2.5 flex items-center gap-1.5 rounded-full text-[11px] font-semibold tabular-nums transition-transform hover:scale-[1.02]"
+            className="h-7 px-2.5 flex items-center gap-1.5 rounded-full text-[11px] font-semibold tabular-nums transition-transform hover:scale-[1.02] cursor-pointer"
             style={{
-              background: 'color-mix(in srgb, var(--warning) 22%, transparent)',
-              color: 'var(--warning)',
-              border: '1px solid color-mix(in srgb, var(--warning) 55%, transparent)',
+              background: 'var(--warning)',
+              color: 'var(--on-warning)',
+              boxShadow: '0 0 0 1px color-mix(in srgb, var(--warning) 40%, transparent), 0 4px 12px color-mix(in srgb, var(--warning) 28%, transparent)',
             }}
           >
             <ShieldAlert size={13} className="dodo-pulse" />
@@ -729,16 +733,31 @@ export const TopBar: React.FC = () => {
           )}
         </div>
 
-        {/* Command Palette */}
+        {/* Raycast-style Command Search Pill */}
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
           title="Command Palette (Ctrl/Cmd+K)"
-          className="h-7 px-2 flex items-center gap-1 rounded-[7px] text-[11px] hover:bg-[var(--topbar-active)]"
-          style={{ color: 'var(--topbar-muted)', border: '1px solid var(--topbar-border)' }}
+          className="h-7 pl-2.5 pr-1.5 flex items-center gap-2 rounded-[7px] text-[11px] hover:bg-[var(--topbar-active)] transition-colors cursor-pointer"
+          style={{
+            background: 'color-mix(in srgb, var(--topbar-active) 55%, transparent)',
+            color: 'var(--topbar-muted)',
+            border: '1px solid var(--topbar-border)',
+          }}
         >
-          <Command size={11} />
-          <span>K</span>
+          <Search size={11.5} />
+          <span className="hidden lg:inline pr-1">Commands...</span>
+          <span
+            className="inline-flex items-center gap-0.5 px-1.5 h-[18px] rounded-[4px] font-mono-code text-[9.5px]"
+            style={{
+              background: 'color-mix(in srgb, var(--rail-bg) 75%, transparent)',
+              color: 'var(--topbar-fg)',
+              border: '1px solid var(--topbar-border)',
+            }}
+          >
+            <Command size={9} />
+            <span>K</span>
+          </span>
         </button>
 
         {/* Zen Mode */}

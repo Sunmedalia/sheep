@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Play, RefreshCw, RotateCw, Search, ShieldAlert, Terminal, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { callRPC } from '../../api/client'
@@ -22,19 +22,12 @@ export const ScriptsModal: React.FC = () => {
     })),
   )
 
-  useEffect(() => {
-    if (!scriptsModalOpen) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setScriptsModalOpen(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [scriptsModalOpen, setScriptsModalOpen])
-
   const [data, setData] = useState<MuxScriptsResponseDTO | null>(null)
   const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState('')
+  const [cursor, setCursor] = useState(0)
   const [allowUntrusted, setAllowUntrusted] = useState(false)
+  const itemRefs = useRef<Array<HTMLDivElement | null>>([])
 
   const loadScripts = useCallback(async () => {
     if (!activeProjectId) return
@@ -69,6 +62,18 @@ export const ScriptsModal: React.FC = () => {
         s.source.toLowerCase().includes(q),
     )
   }, [data, query])
+
+  useEffect(() => {
+    setCursor(0)
+  }, [query])
+
+  useEffect(() => {
+    if (!scriptsModalOpen) return
+    const el = itemRefs.current[cursor]
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' })
+    }
+  }, [scriptsModalOpen, cursor])
 
   const runScript = async (script: MuxScriptInfoDTO, opts?: { popup?: boolean; restart?: boolean }) => {
     if (!activeProjectId) return
@@ -147,7 +152,19 @@ export const ScriptsModal: React.FC = () => {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Escape') setScriptsModalOpen(false)
+                if (e.key === 'Escape') {
+                  e.stopPropagation()
+                  setScriptsModalOpen(false)
+                } else if (e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  if (filtered.length > 0) setCursor((c) => (c + 1) % filtered.length)
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  if (filtered.length > 0) setCursor((c) => (c - 1 + filtered.length) % filtered.length)
+                } else if (e.key === 'Enter' && filtered[cursor]) {
+                  e.preventDefault()
+                  void runScript(filtered[cursor])
+                }
               }}
               placeholder="Filter scripts (config, package.json, Makefile)..."
               className="w-full h-8 pl-8 pr-3 rounded-[var(--radius-sm)] text-[12px] outline-none"
@@ -181,7 +198,7 @@ export const ScriptsModal: React.FC = () => {
                   type="button"
                   onClick={() => void trustFolder()}
                   className="h-6 px-2 rounded text-[10.5px] font-semibold"
-                  style={{ background: 'var(--warning)', color: '#101318' }}
+                  style={{ background: 'var(--warning)', color: 'var(--on-warning)' }}
                 >
                   Trust Folder
                 </button>
@@ -196,11 +213,18 @@ export const ScriptsModal: React.FC = () => {
               {loading ? 'Loading scripts...' : 'No project scripts found'}
             </div>
           ) : (
-            filtered.map((s) => (
+            filtered.map((s, idx) => (
               <div
                 key={`${s.source}:${s.name}`}
-                className="p-2.5 rounded-[var(--radius-sm)] flex items-center justify-between gap-3"
-                style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
+                ref={(el) => {
+                  itemRefs.current[idx] = el
+                }}
+                onMouseEnter={() => setCursor(idx)}
+                className="p-2.5 rounded-[var(--radius-sm)] flex items-center justify-between gap-3 transition-colors"
+                style={{
+                  background: idx === cursor ? 'var(--selection)' : 'var(--bg)',
+                  border: `1px solid ${idx === cursor ? 'color-mix(in srgb, var(--accent) 55%, var(--border))' : 'var(--border)'}`,
+                }}
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 flex-wrap">

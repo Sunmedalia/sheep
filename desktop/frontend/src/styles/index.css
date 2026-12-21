@@ -13,6 +13,10 @@
   --accent: #2563eb;
   --accent-2: #d97706;
   --on-accent: #ffffff;
+  --on-success: #ffffff;
+  --on-warning: #ffffff;
+  --on-danger: #ffffff;
+  --on-info: #ffffff;
   --border: #d4dce8;
   --border-focus: #2563eb;
   --selection: #dce8fa;
@@ -82,6 +86,10 @@
 }
 
 :root[data-tone="light"] {
+  --on-success: #ffffff;
+  --on-warning: #ffffff;
+  --on-danger: #ffffff;
+  --on-info: #ffffff;
   --glass-pane: color-mix(in srgb, var(--surface) 95%, transparent);
   --glass-pane-header: color-mix(in srgb, var(--raised) 92%, transparent);
   --glass-sheet: color-mix(in srgb, var(--surface) 97%, transparent);
@@ -95,6 +103,10 @@
 }
 
 :root[data-tone="dark"] {
+  --on-success: #0b1410;
+  --on-warning: #1a1306;
+  --on-danger: #1c080c;
+  --on-info: #081519;
   --glass-pane: color-mix(in srgb, var(--surface) 84%, transparent);
   --glass-pane-header: color-mix(in srgb, var(--raised) 76%, transparent);
   --glass-sheet: color-mix(in srgb, var(--surface) 88%, transparent);
@@ -278,14 +290,13 @@ body,
   content: "";
   position: absolute;
   top: 0;
-  left: 14px;
-  right: 14px;
-  height: 2px;
-  border-radius: 0 0 2px 2px;
-  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent-2) 85%, var(--accent)));
+  left: 10px;
+  right: 10px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--border-focus) 65%, transparent), transparent);
   z-index: 5;
   pointer-events: none;
-  opacity: 0.9;
+  opacity: 0.85;
 }
 
 .dodo-glass-pane-header {
@@ -387,6 +398,77 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+/* Unified UI utilities */
+.dodo-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--raised) 88%, var(--surface));
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--fg) 8%, transparent);
+  white-space: nowrap;
+}
+
+.dodo-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--raised) 85%, var(--bg));
+  border: 1px solid var(--glass-border);
+}
+
+.dodo-segmented-item {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  white-space: nowrap;
+}
+
+.dodo-segmented-item:hover {
+  color: var(--fg);
+}
+
+.dodo-segmented-active {
+  background: var(--surface);
+  color: var(--fg);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), inset 0 0 0 1px var(--glass-border);
+}
+
+.dodo-focus-ring:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--border-focus) 50%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 /* Crisp custom scrollbars */
 ::-webkit-scrollbar {
   width: 7px;
@@ -429,39 +511,43 @@ body,
 .dodo-md p:first-child { margin-top: 0; }
 .dodo-md p:last-child { margin-bottom: 0; }
 .dodo-md h1, .dodo-md h2, .dodo-md h3 {
-  font-weight: 600;
-  margin: 0.85em 0 0.35em;
+  font-weight: 650;
+  margin: 0.9em 0 0.35em;
   line-height: 1.3;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
-.dodo-md h1 { font-size: 1.25em; }
-.dodo-md h2 { font-size: 1.12em; }
-.dodo-md h3 { font-size: 1.04em; }
+.dodo-md h1 { font-size: 1.24em; }
+.dodo-md h2 { font-size: 1.11em; }
+.dodo-md h3 { font-size: 1.03em; }
 .dodo-md ul, .dodo-md ol {
-  margin: 0.4em 0;
+  margin: 0.42em 0;
   padding-left: 1.35em;
 }
 .dodo-md ul { list-style: disc; }
 .dodo-md ol { list-style: decimal; }
-.dodo-md li { margin: 0.2em 0; }
+.dodo-md li { margin: 0.22em 0; }
 .dodo-md a {
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.dodo-md a:hover {
+  text-decoration-color: var(--accent);
 }
 .dodo-md blockquote {
-  border-left: 3px solid var(--accent-2);
+  border-left: 2.5px solid color-mix(in srgb, var(--accent) 65%, var(--accent-2));
   margin: 0.55em 0;
-  padding: 0.25em 0.9em;
+  padding: 0.3em 0.95em;
   color: var(--muted);
-  background: color-mix(in srgb, var(--raised) 70%, transparent);
+  background: color-mix(in srgb, var(--raised) 65%, transparent);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
 }
 .dodo-md code {
   font-family: var(--font-mono);
-  font-size: 0.88em;
-  background: color-mix(in srgb, var(--raised) 92%, var(--border) 8%);
-  padding: 1.5px 5.5px;
+  font-size: 0.87em;
+  background: color-mix(in srgb, var(--raised) 90%, var(--border) 10%);
+  padding: 1px 5px;
   border-radius: 5px;
   border: 1px solid var(--glass-border);
 }
@@ -478,21 +564,28 @@ body,
   background: transparent;
   border: none;
   font-size: 12px;
-  line-height: 1.52;
+  line-height: 1.54;
 }
 .dodo-md table {
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   width: 100%;
-  margin: 0.55em 0;
-  font-size: 0.92em;
+  margin: 0.6em 0;
+  font-size: 0.91em;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
 }
 .dodo-md th, .dodo-md td {
-  border: 1px solid var(--glass-border);
+  border-bottom: 1px solid var(--glass-border);
+  border-right: 1px solid var(--glass-border);
   padding: 6px 10px;
   text-align: left;
 }
+.dodo-md th:last-child, .dodo-md td:last-child { border-right: none; }
+.dodo-md tr:last-child td { border-bottom: none; }
 .dodo-md th {
-  background: color-mix(in srgb, var(--raised) 90%, transparent);
+  background: color-mix(in srgb, var(--raised) 92%, transparent);
   font-weight: 600;
 }
 

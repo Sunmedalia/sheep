@@ -160,9 +160,28 @@ export const ToolCard: React.FC<{ item: GUITranscriptItem; compact?: boolean }> 
 
       {open && (item.args || item.detail || item.text) && (
         <div
-          className="px-2.5 py-2 text-[11px] font-mono-code max-h-64 overflow-auto"
+          className="relative px-2.5 py-2 text-[11px] font-mono-code max-h-64 overflow-auto"
           style={{ background: 'var(--bg)', borderTop: '1px solid var(--border)' }}
         >
+          {(item.detail || item.text) && (
+            <button
+              type="button"
+              title="Copy output"
+              onClick={() => {
+                void navigator.clipboard?.writeText(item.detail || item.text || '')
+                toast('Copied tool output', 'success')
+              }}
+              className="sticky float-right top-0 h-5 px-1.5 rounded-[5px] text-[10px] inline-flex items-center gap-1 hover:bg-[var(--selection)] cursor-pointer"
+              style={{
+                background: 'var(--raised)',
+                color: 'var(--muted)',
+                border: '1px solid var(--glass-border)',
+              }}
+            >
+              <Copy size={9.5} />
+              <span>Copy</span>
+            </button>
+          )}
           {item.args && (
             <div className="mb-1.5 whitespace-pre-wrap break-all" style={{ color: 'var(--muted)' }}>
               {item.args}
@@ -235,7 +254,15 @@ export const ToolActivityGroup: React.FC<{ items: GUITranscriptItem[] }> = ({ it
       </button>
 
       {expanded && (
-        <div className="p-1.5 flex flex-col gap-1" style={{ borderTop: '1px solid var(--border)', background: 'var(--bg)' }}>
+        <div
+          className="p-2 pl-4 flex flex-col gap-1.5 relative"
+          style={{ borderTop: '1px solid var(--border)', background: 'var(--bg)' }}
+        >
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-[11px] top-3 bottom-3 w-px"
+            style={{ background: 'var(--glass-border-strong)' }}
+          />
           {items.map((it) => (
             <ToolCard key={it.id} item={it} compact />
           ))}

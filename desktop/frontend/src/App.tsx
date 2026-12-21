@@ -1,5 +1,16 @@
 import React, { useEffect } from 'react'
-import { Loader2, Lock } from 'lucide-react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FolderGit2,
+  FolderOpen,
+  Info,
+  Loader2,
+  Lock,
+  Plus,
+  X,
+  XCircle,
+} from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { CommandPalette } from './components/chrome/CommandPalette'
 import { FloatingTerminal } from './components/chrome/FloatingTerminal'
@@ -15,6 +26,7 @@ import { TopBar } from './components/chrome/TopBar'
 import { BspCanvas } from './components/layout/BspCanvas'
 import { ConfirmDialog } from './components/shared/ConfirmDialog'
 import { ContextMenu } from './components/shared/ContextMenu'
+import { EmptyState } from './components/shared/EmptyState'
 import { useWorkbenchStore } from './stores/workbenchStore'
 
 const ReconnectScreen: React.FC = () => {
@@ -115,6 +127,7 @@ const WorkbenchApp: React.FC = () => {
     setQuickOpenModalOpen,
     setTasksDrawerOpen,
     setScriptsModalOpen,
+    closeTopmostOverlay,
     toggleFloatingTerminal,
     togglePaneKind,
     focusOrOpenPaneKind,
@@ -143,6 +156,7 @@ const WorkbenchApp: React.FC = () => {
       setQuickOpenModalOpen: s.setQuickOpenModalOpen,
       setTasksDrawerOpen: s.setTasksDrawerOpen,
       setScriptsModalOpen: s.setScriptsModalOpen,
+      closeTopmostOverlay: s.closeTopmostOverlay,
       toggleFloatingTerminal: s.toggleFloatingTerminal,
       togglePaneKind: s.togglePaneKind,
       focusOrOpenPaneKind: s.focusOrOpenPaneKind,
@@ -207,7 +221,18 @@ const WorkbenchApp: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (useWorkbenchStore.getState().passthroughLock) return
+      if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.defaultPrevented) {
+        if (closeTopmostOverlay()) {
+          e.preventDefault()
+        }
+        return
+      }
       const k = e.key.toLowerCase()
+      if ((e.metaKey || e.ctrlKey) && e.code === 'Comma') {
+        e.preventDefault()
+        void focusOrOpenPaneKind('config')
+        return
+      }
       if ((e.metaKey || e.ctrlKey) && k === 'k') {
         e.preventDefault()
         setCommandPaletteOpen(!useWorkbenchStore.getState().commandPaletteOpen)
@@ -268,6 +293,7 @@ const WorkbenchApp: React.FC = () => {
     setQuickOpenModalOpen,
     setTasksDrawerOpen,
     setScriptsModalOpen,
+    closeTopmostOverlay,
     toggleFloatingTerminal,
     togglePaneKind,
     focusOrOpenPaneKind,
@@ -311,8 +337,25 @@ const WorkbenchApp: React.FC = () => {
           ) : activeWS && activeTab ? (
             <BspCanvas workspaceId={activeWS.id} tab={activeTab} />
           ) : (
-            <div className="dodo-canvas w-full h-full flex items-center justify-center text-[13px]" style={{ color: 'var(--muted)' }}>
-              No active workspace. Click New Workspace in the sidebar.
+            <div className="dodo-canvas w-full h-full flex items-center justify-center">
+              <EmptyState
+                icon={<FolderGit2 size={22} />}
+                title="No active workspace"
+                description="Create a new workspace or open an existing project folder to get started."
+                actions={[
+                  {
+                    label: 'New Workspace',
+                    icon: <Plus size={14} />,
+                    onClick: () => setNewWorkspaceModalOpen(true),
+                  },
+                  {
+                    label: 'Open Folder',
+                    variant: 'secondary',
+                    icon: <FolderOpen size={14} />,
+                    onClick: () => void openProjectFolderDialog(),
+                  },
+                ]}
+              />
             </div>
           )}
         </main>
@@ -332,22 +375,34 @@ const WorkbenchApp: React.FC = () => {
 
       {/* Toast stack */}
       {toasts.length > 0 && (
-        <div className="fixed bottom-9 right-4 z-[60] flex flex-col gap-1.5 max-w-sm">
+        <div className="fixed bottom-9 right-4 z-[60] flex flex-col gap-2 max-w-sm">
           {toasts.map((t) => {
             const accent =
               t.tone === 'danger' ? 'var(--danger)' : t.tone === 'warning' ? 'var(--warning)' : t.tone === 'success' ? 'var(--success)' : 'var(--accent)'
+            const ToastIcon =
+              t.tone === 'danger' ? XCircle : t.tone === 'warning' ? AlertTriangle : t.tone === 'success' ? CheckCircle2 : Info
             return (
               <div
                 key={t.id}
-                onClick={() => dismissToast(t.id)}
-                className="dodo-glass-sheet px-3.5 py-2.5 text-[12px] cursor-pointer"
+                role="status"
+                className="dodo-glass-sheet pl-3 pr-2 py-2.5 text-[12px] flex items-center gap-2.5"
                 style={{
-                  borderRadius: 12,
+                  borderRadius: 11,
                   color: 'var(--fg)',
                   borderLeft: `3px solid ${accent}`,
                 }}
               >
-                {t.message}
+                <ToastIcon size={15} className="shrink-0" style={{ color: accent }} />
+                <span className="flex-1 min-w-0 leading-snug">{t.message}</span>
+                <button
+                  type="button"
+                  aria-label="Dismiss notification"
+                  onClick={() => dismissToast(t.id)}
+                  className="h-5 w-5 rounded-[5px] flex items-center justify-center shrink-0 opacity-60 hover:opacity-100 hover:bg-[var(--raised)] cursor-pointer"
+                  style={{ color: 'var(--muted)' }}
+                >
+                  <X size={12} />
+                </button>
               </div>
             )
           })}

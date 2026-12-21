@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react'
-import { Sparkles, Users, X } from 'lucide-react'
+import { Check, Sparkles, Users, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { callRPC } from '../../api/client'
 import type { GroupPresetDTO, GroupResponseDTO } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { isIMEComposing } from '../../utils/ime'
 
 export const NewGroupModal: React.FC = () => {
   const {
@@ -30,15 +31,6 @@ export const NewGroupModal: React.FC = () => {
   const [mode, setMode] = useState<'parallel' | 'sequential' | 'independent'>('parallel')
   const [preset, setPreset] = useState('')
   const [submitting, setSubmitting] = useState(false)
-
-  useEffect(() => {
-    if (!newGroupModalOpen) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setNewGroupModalOpen(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [newGroupModalOpen, setNewGroupModalOpen])
 
   useEffect(() => {
     if (!newGroupModalOpen || !activeProjectId) return
@@ -114,7 +106,10 @@ export const NewGroupModal: React.FC = () => {
                   border: `1px solid ${preset === '' ? 'var(--accent)' : 'var(--border)'}`,
                 }}
               >
-                <div className="font-semibold">Blank Group</div>
+                <div className="font-semibold flex items-center justify-between gap-1">
+                  <span>Blank Group</span>
+                  {preset === '' && <Check size={12} style={{ color: 'var(--accent)' }} />}
+                </div>
                 <div className="text-[10.5px]" style={{ color: 'var(--muted)' }}>Add members manually</div>
               </button>
               {presets.map((pr) => (
@@ -131,9 +126,12 @@ export const NewGroupModal: React.FC = () => {
                     border: `1px solid ${preset === pr.id ? 'var(--accent)' : 'var(--border)'}`,
                   }}
                 >
-                  <div className="font-semibold flex items-center gap-1 truncate">
-                    <Sparkles size={11} style={{ color: 'var(--accent)' }} />
-                    {pr.label || pr.name || pr.id}
+                  <div className="font-semibold flex items-center justify-between gap-1">
+                    <span className="flex items-center gap-1 truncate">
+                      <Sparkles size={11} style={{ color: 'var(--accent)' }} className="shrink-0" />
+                      <span className="truncate">{pr.label || pr.name || pr.id}</span>
+                    </span>
+                    {preset === pr.id && <Check size={12} style={{ color: 'var(--accent)' }} className="shrink-0" />}
                   </div>
                   <div className="text-[10.5px] truncate" style={{ color: 'var(--muted)' }}>
                     {pr.description || pr.topic || pr.mode || pr.dispatchMode || 'preset'}
@@ -150,6 +148,9 @@ export const NewGroupModal: React.FC = () => {
             autoFocus
             value={name}
             onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && isIMEComposing(e)) e.preventDefault()
+            }}
             placeholder="arch-review"
             className="w-full h-9 px-3 rounded-[var(--radius-sm)] font-mono-code text-[13px] outline-none"
             style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
@@ -161,6 +162,9 @@ export const NewGroupModal: React.FC = () => {
           <input
             value={topic}
             onChange={(e) => setTopic(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && isIMEComposing(e)) e.preventDefault()
+            }}
             placeholder="Review auth refactor & edge cases"
             className="w-full h-9 px-3 rounded-[var(--radius-sm)] text-[12.5px] outline-none"
             style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}

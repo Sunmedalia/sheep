@@ -1,8 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Search } from 'lucide-react'
+import {
+  Clock,
+  FolderGit2,
+  LayoutGrid,
+  Palette,
+  Search,
+  Settings,
+  ShieldAlert,
+  Sparkles,
+  Terminal,
+  Zap,
+} from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import type { DensityMode } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { fuzzyMatch, highlightMatches } from '../../utils/fuzzyMatch'
 
 interface CommandItem {
   id: string
@@ -11,6 +23,34 @@ interface CommandItem {
   hint?: string
   onPreview?: () => void
   run: () => void
+}
+
+function categoryIcon(category: string) {
+  switch (category) {
+    case 'Workspace':
+    case 'Switch Workspace':
+    case 'Switch Project':
+      return <FolderGit2 size={13} style={{ color: 'var(--accent)' }} />
+    case 'Layout':
+    case 'Pane':
+    case 'Focus Pane':
+      return <LayoutGrid size={13} style={{ color: 'var(--info)' }} />
+    case 'Theme':
+    case 'Density':
+      return <Palette size={13} style={{ color: 'var(--accent-2)' }} />
+    case 'Terminal':
+    case 'Scripts':
+      return <Terminal size={13} style={{ color: 'var(--success)' }} />
+    case 'Settings':
+      return <Settings size={13} style={{ color: 'var(--muted)' }} />
+    case 'Attention':
+      return <ShieldAlert size={13} style={{ color: 'var(--warning)' }} />
+    case 'Group':
+    case 'Tasks':
+      return <Sparkles size={13} style={{ color: 'var(--accent)' }} />
+    default:
+      return <Zap size={13} style={{ color: 'var(--muted)' }} />
+  }
 }
 
 export const CommandPalette: React.FC = () => {
@@ -43,6 +83,8 @@ export const CommandPalette: React.FC = () => {
     toggleSidebar,
     setPermissionDrawerOpen,
     zoomPane,
+    recentCommandIds,
+    recordRecentCommand,
   } = useWorkbenchStore(
     useShallow((s) => ({
       commandPaletteOpen: s.commandPaletteOpen,
@@ -73,12 +115,15 @@ export const CommandPalette: React.FC = () => {
       toggleSidebar: s.toggleSidebar,
       setPermissionDrawerOpen: s.setPermissionDrawerOpen,
       zoomPane: s.zoomPane,
+      recentCommandIds: s.recentCommandIds,
+      recordRecentCommand: s.recordRecentCommand,
     })),
   )
 
   const [query, setQuery] = useState('')
   const [cursor, setCursor] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
 
   useEffect(() => {
     if (commandPaletteOpen) {
@@ -205,15 +250,36 @@ export const CommandPalette: React.FC = () => {
   ])
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return allItems
-    return allItems.filter(
-      (it) =>
-        it.label.toLowerCase().includes(q) ||
-        it.category.toLowerCase().includes(q) ||
-        (it.hint || '').toLowerCase().includes(q),
-    )
-  }, [allItems, query])
+    const q = query.trim()
+    if (!q) {
+      const byId = new Map(allItems.map((it) => [it.id, it]))
+      const recents = recentCommandIds
+        .map((id) => byId.get(id))
+        .filter((x): x is CommandItem => Boolean(x))
+        .slice(0, 5)
+      const recentSet = new Set(recents.map((r) => r.id))
+      const rest = allItems.filter((it) => !recentSet.has(it.id))
+      return [
+        ...recents.map((item) => ({ item, matches: [] as number[], recent: true })),
+        ...rest.map((item) => ({ item, matches: [] as number[], recent: false })),
+      ]
+    }
+    return allItems
+      .map((item) => {
+        const labelMatch = fuzzyMatch(q, item.label)
+        const catMatch = fuzzyMatch(q, item.category)
+        const hintMatch = item.hint ? fuzzyMatch(q, item.hint) : null
+        const best = Math.max(
+          labelMatch?.score ?? -1,
+          (catMatch?.score ?? -1) * 0.75,
+          (hintMatch?.score ?? -1) * 0.6,
+        )
+        if (best < 0) return null
+        return { item, matches: labelMatch?.matches ?? [], recent: false, score: best }
+      })
+      .filter((x): x is { item: CommandItem; matches: number[]; recent: boolean; score: number } => x !== null)
+      .sort((a, b) => b.score - a.score)
+  }, [allItems, query, recentCommandIds])
 
   useEffect(() => {
     setCursor(0)
@@ -221,9 +287,13 @@ export const CommandPalette: React.FC = () => {
 
   useEffect(() => {
     if (!commandPaletteOpen) return
-    const cur = filtered[cursor]
+    const cur = filtered[cursor]?.item
     if (cur?.onPreview) cur.onPreview()
     else setPreviewTheme(null)
+    const el = itemRefs.current[cursor]
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' })
+    }
   }, [commandPaletteOpen, cursor, filtered, setPreviewTheme])
 
   if (!commandPaletteOpen) return null
@@ -235,16 +305,20 @@ export const CommandPalette: React.FC = () => {
 
   const execute = (item?: CommandItem) => {
     if (!item) return
+    recordRecentCommand(item.id)
     setCommandPaletteOpen(false)
     item.run()
   }
+
+  const hasRecents = !query.trim() && filtered.some((f) => f.recent)
+  const firstNonRecentIdx = hasRecents ? filtered.findIndex((f) => !f.recent) : -1
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4">
       <div className="absolute inset-0 bg-black/35 backdrop-blur-[4px]" onClick={close} />
       <div className="dodo-glass-sheet relative w-full max-w-xl overflow-hidden flex flex-col">
-        <div className="flex items-center gap-2 px-3.5 h-12" style={{ borderBottom: '1px solid var(--glass-border)' }}>
-          <Search size={15} style={{ color: 'var(--muted)' }} />
+        <div className="flex items-center gap-2.5 px-3.5 h-12" style={{ borderBottom: '1px solid var(--glass-border)' }}>
+          <Search size={15} style={{ color: 'var(--accent)' }} />
           <input
             ref={inputRef}
             value={query}
@@ -252,58 +326,124 @@ export const CommandPalette: React.FC = () => {
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.preventDefault()
+                e.stopPropagation()
                 close()
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault()
-                setCursor((c) => Math.min(filtered.length - 1, c + 1))
+                if (filtered.length > 0) setCursor((c) => (c + 1) % filtered.length)
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault()
-                setCursor((c) => Math.max(0, c - 1))
+                if (filtered.length > 0) setCursor((c) => (c - 1 + filtered.length) % filtered.length)
               } else if (e.key === 'Enter') {
                 e.preventDefault()
-                execute(filtered[cursor])
+                execute(filtered[cursor]?.item)
               }
             }}
             placeholder="Search commands, workspaces, agents, themes..."
             className="flex-1 bg-transparent outline-none text-[13.5px]"
             style={{ color: 'var(--fg)' }}
           />
-          <kbd className="text-[10px] px-1.5 py-0.5 rounded font-mono-code" style={{ background: 'var(--raised)', color: 'var(--muted)' }}>
-            ESC
-          </kbd>
+          <kbd className="dodo-kbd">ESC</kbd>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-1.5">
+        <div className="max-h-80 overflow-y-auto p-1.5 flex flex-col gap-0.5">
           {filtered.length === 0 ? (
             <div className="py-8 text-center text-[12.5px]" style={{ color: 'var(--muted)' }}>
               No matching commands
             </div>
           ) : (
-            filtered.map((item, idx) => (
-              <button
-                key={item.id}
-                type="button"
-                onMouseEnter={() => setCursor(idx)}
-                onClick={() => execute(item)}
-                className="w-full px-2.5 py-2 rounded-[var(--radius-sm)] flex items-center justify-between gap-2 text-left text-[12.5px]"
-                style={{
-                  background: idx === cursor ? 'var(--selection)' : 'transparent',
-                }}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-[10px] uppercase tracking-wider shrink-0 w-24 truncate" style={{ color: 'var(--muted)' }}>
-                    {item.category}
-                  </span>
-                  <span className="font-medium truncate">{item.label}</span>
-                </div>
-                {item.hint && (
-                  <span className="text-[11px] font-mono-code truncate max-w-[160px]" style={{ color: 'var(--muted)' }}>
-                    {item.hint}
-                  </span>
-                )}
-              </button>
-            ))
+            filtered.map((entry, idx) => {
+              const { item, matches, recent } = entry
+              return (
+                <React.Fragment key={item.id}>
+                  {hasRecents && idx === 0 && (
+                    <div
+                      className="px-2.5 pt-1 pb-0.5 flex items-center gap-1 text-[9.5px] uppercase tracking-wider font-semibold"
+                      style={{ color: 'var(--muted)' }}
+                    >
+                      <Clock size={10} />
+                      <span>Recent</span>
+                    </div>
+                  )}
+                  {hasRecents && idx === firstNonRecentIdx && (
+                    <div
+                      className="px-2.5 pt-2 pb-0.5 mt-0.5 text-[9.5px] uppercase tracking-wider font-semibold"
+                      style={{ color: 'var(--muted)', borderTop: '1px solid var(--glass-border)' }}
+                    >
+                      All Commands
+                    </div>
+                  )}
+                  <button
+                    ref={(el) => {
+                      itemRefs.current[idx] = el
+                    }}
+                    type="button"
+                    onMouseEnter={() => setCursor(idx)}
+                    onClick={() => execute(item)}
+                    className="w-full px-2.5 py-2 rounded-[var(--radius-sm)] flex items-center justify-between gap-2 text-left text-[12.5px] transition-colors cursor-pointer"
+                    style={{
+                      background: idx === cursor ? 'var(--selection)' : 'transparent',
+                    }}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="w-6 h-6 rounded-[6px] flex items-center justify-center shrink-0"
+                        style={{
+                          background: recent
+                            ? 'color-mix(in srgb, var(--accent) 14%, var(--raised))'
+                            : 'var(--raised)',
+                          border: '1px solid var(--glass-border)',
+                        }}
+                      >
+                        {recent ? <Clock size={12} style={{ color: 'var(--accent)' }} /> : categoryIcon(item.category)}
+                      </span>
+                      <div className="flex flex-col min-w-0">
+                        <span className="font-medium truncate leading-tight">
+                          {highlightMatches(item.label, matches).map((p, i) =>
+                            p.hit ? (
+                              <span key={i} style={{ color: 'var(--accent)', fontWeight: 700 }}>
+                                {p.text}
+                              </span>
+                            ) : (
+                              <span key={i}>{p.text}</span>
+                            ),
+                          )}
+                        </span>
+                        <span className="text-[10px] leading-tight mt-0.5" style={{ color: 'var(--muted)' }}>
+                          {item.category}
+                        </span>
+                      </div>
+                    </div>
+                    {item.hint && (
+                      <kbd className="dodo-kbd shrink-0 max-w-[160px] truncate">{item.hint}</kbd>
+                    )}
+                  </button>
+                </React.Fragment>
+              )
+            })
           )}
+        </div>
+
+        <div
+          className="px-3.5 py-2 flex items-center justify-between text-[10.5px]"
+          style={{
+            background: 'var(--glass-pane-header)',
+            borderTop: '1px solid var(--glass-border)',
+            color: 'var(--muted)',
+          }}
+        >
+          <div className="flex items-center gap-3">
+            <span className="inline-flex items-center gap-1">
+              <kbd className="dodo-kbd">↑↓</kbd> Navigate
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="dodo-kbd">↵</kbd> Run
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="dodo-kbd">Esc</kbd> Close
+            </span>
+          </div>
+          <span className="tabular-nums opacity-75">{filtered.length} commands</span>
         </div>
       </div>
     </div>

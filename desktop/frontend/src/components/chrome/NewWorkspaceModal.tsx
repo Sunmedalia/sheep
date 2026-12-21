@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react'
-import { FolderGit2, FolderPlus, X } from 'lucide-react'
+import React, { useState } from 'react'
+import { Check, FolderGit2, FolderPlus, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { isIMEComposing } from '../../utils/ime'
 
 export const NewWorkspaceModal: React.FC = () => {
   const { newWorkspaceModalOpen, setNewWorkspaceModalOpen, newWorkspace } = useWorkbenchStore(
@@ -15,15 +16,6 @@ export const NewWorkspaceModal: React.FC = () => {
   const [mode, setMode] = useState<'worktree' | 'shared'>('worktree')
   const [kind, setKind] = useState<'agent' | 'terminal'>('agent')
   const [submitting, setSubmitting] = useState(false)
-
-  useEffect(() => {
-    if (!newWorkspaceModalOpen) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setNewWorkspaceModalOpen(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [newWorkspaceModalOpen, setNewWorkspaceModalOpen])
 
   if (!newWorkspaceModalOpen) return null
 
@@ -73,9 +65,12 @@ export const NewWorkspaceModal: React.FC = () => {
               border: `1px solid ${mode === 'worktree' ? 'var(--accent)' : 'var(--border)'}`,
             }}
           >
-            <div className="flex items-center gap-1.5 font-medium text-[12.5px]">
-              <FolderGit2 size={14} style={{ color: 'var(--accent)' }} />
-              <span>Git Worktree</span>
+            <div className="flex items-center justify-between gap-1.5 font-medium text-[12.5px]">
+              <span className="flex items-center gap-1.5">
+                <FolderGit2 size={14} style={{ color: 'var(--accent)' }} />
+                <span>Git Worktree</span>
+              </span>
+              {mode === 'worktree' && <Check size={13} style={{ color: 'var(--accent)' }} />}
             </div>
             <div className="text-[11px] mt-1" style={{ color: 'var(--muted)' }}>
               Isolated branch & directory for parallel agents
@@ -90,9 +85,12 @@ export const NewWorkspaceModal: React.FC = () => {
               border: `1px solid ${mode === 'shared' ? 'var(--accent)' : 'var(--border)'}`,
             }}
           >
-            <div className="flex items-center gap-1.5 font-medium text-[12.5px]">
-              <FolderPlus size={14} style={{ color: 'var(--info)' }} />
-              <span>Shared Checkout</span>
+            <div className="flex items-center justify-between gap-1.5 font-medium text-[12.5px]">
+              <span className="flex items-center gap-1.5">
+                <FolderPlus size={14} style={{ color: 'var(--info)' }} />
+                <span>Shared Checkout</span>
+              </span>
+              {mode === 'shared' && <Check size={13} style={{ color: 'var(--accent)' }} />}
             </div>
             <div className="text-[11px] mt-1" style={{ color: 'var(--muted)' }}>
               Same directory, fresh tabs & terminals
@@ -108,6 +106,9 @@ export const NewWorkspaceModal: React.FC = () => {
             autoFocus
             value={title}
             onChange={(e) => setTitle(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && isIMEComposing(e)) e.preventDefault()
+            }}
             placeholder={mode === 'worktree' ? 'fix-auth-flow' : 'api-debug'}
             className="w-full h-9 px-3 rounded-[var(--radius-sm)] text-[13px] outline-none font-mono-code"
             style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}

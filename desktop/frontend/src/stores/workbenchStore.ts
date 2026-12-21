@@ -41,6 +41,24 @@ export interface ToastItem {
   tone: 'info' | 'success' | 'warning' | 'danger'
 }
 
+export interface AgentDraftPaste {
+  id: string
+  text: string
+  lines: number
+}
+
+export interface AgentDraft {
+  prompt: string
+  pastes: AgentDraftPaste[]
+  images: GUIImageAttachment[]
+  effort: string
+}
+
+export interface GroupDraft {
+  draft: string
+  replyToCode: string | null
+}
+
 export interface WorkbenchState {
   health: HealthResponse | null
   authRequired: boolean
@@ -85,6 +103,9 @@ export interface WorkbenchState {
   zenMode: boolean
   passthroughLock: boolean
   toasts: ToastItem[]
+  agentDrafts: Record<string, AgentDraft>
+  groupDrafts: Record<string, GroupDraft>
+  recentCommandIds: string[]
 
   // Actions
   bootstrap: () => Promise<void>
@@ -117,6 +138,12 @@ export interface WorkbenchState {
   setNewGroupModalOpen: (open: boolean) => void
   setTasksDrawerOpen: (open: boolean) => void
   setScriptsModalOpen: (open: boolean) => void
+  closeTopmostOverlay: () => boolean
+  setAgentDraft: (paneUid: string, patch: Partial<AgentDraft>) => void
+  clearAgentDraft: (paneUid: string) => void
+  setGroupDraft: (groupId: string, patch: Partial<GroupDraft>) => void
+  clearGroupDraft: (groupId: string) => void
+  recordRecentCommand: (id: string) => void
   toggleFloatingTerminal: (opts?: { cmd?: string; title?: string }) => Promise<void>
   closeFloatingTerminal: () => Promise<void>
   toggleSyncInput: () => Promise<void>
@@ -194,6 +221,31 @@ function loadSavedSidebarWidth(): number {
   }
   return 264
 }
+
+function loadRecentCommandIds(): string[] {
+  try {
+    const raw = localStorage.getItem('dodo-gui-recent-commands')
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) {
+      return parsed.filter((x): x is string => typeof x === 'string').slice(0, 8)
+    }
+  } catch {
+    // ignore
+  }
+  return []
+}
+
+const PRIMARY_MODALS_CLOSED = {
+  commandPaletteOpen: false,
+  quickOpenModalOpen: false,
+  scriptsModalOpen: false,
+  newWorkspaceModalOpen: false,
+  newGroupModalOpen: false,
+}
+
+const EMPTY_AGENT_DRAFT: AgentDraft = { prompt: '', pastes: [], images: [], effort: '' }
+const EMPTY_GROUP_DRAFT: GroupDraft = { draft: '', replyToCode: null }
 
 function normalizeSnapshot(snap: GUISnapshotResponse): GUISnapshotResponse {
   return {
@@ -439,6 +491,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     zenMode: false,
     passthroughLock: false,
     toasts: [],
+    agentDrafts: {},
+    groupDrafts: {},
+    recentCommandIds: loadRecentCommandIds(),
 
     bootstrap: async () => {
       if (bootstrapPromise) return bootstrapPromise
@@ -546,9 +601,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
               delete pruned[uid]
             }
           }
+          const prevDrafts = s.agentDrafts
+          let prunedDrafts = prevDrafts
+          for (const uid of Object.keys(prevDrafts)) {
+            if (!liveUIDs.has(uid)) {
+              if (prunedDrafts === prevDrafts) prunedDrafts = { ...prevDrafts }
+              delete prunedDrafts[uid]
+            }
+          }
           return {
             snapshot: norm,
             agentSnapshots: pruned,
+            agentDrafts: prunedDrafts,
             ...(typeof norm.terminalScrollback === 'number' &&
             Number.isFinite(norm.terminalScrollback) &&
             norm.terminalScrollback >= 500 &&
@@ -675,12 +739,132 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       }
     },
     setPermissionDrawerOpen: (open) => set({ permissionDrawerOpen: open }),
-    setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
-    setNewWorkspaceModalOpen: (open) => set({ newWorkspaceModalOpen: open }),
-    setQuickOpenModalOpen: (open) => set({ quickOpenModalOpen: open }),
-    setNewGroupModalOpen: (open) => set({ newGroupModalOpen: open }),
+    setCommandPaletteOpen: (open) =>
+      set((s) =>
+        open
+          ? { ...PRIMARY_MODALS_CLOSED, contextMenu: null, commandPaletteOpen: true }
+          : s.commandPaletteOpen
+            ? { commandPaletteOpen: false }
+            : s,
+      ),
+    setNewWorkspaceModalOpen: (open) =>
+      set((s) =>
+        open
+          ? { ...PRIMARY_MODALS_CLOSED, contextMenu: null, newWorkspaceModalOpen: true }
+          : s.newWorkspaceModalOpen
+            ? { newWorkspaceModalOpen: false }
+            : s,
+      ),
+    setQuickOpenModalOpen: (open) =>
+      set((s) =>
+        open
+          ? { ...PRIMARY_MODALS_CLOSED, contextMenu: null, quickOpenModalOpen: true }
+          : s.quickOpenModalOpen
+            ? { quickOpenModalOpen: false }
+            : s,
+      ),
+    setNewGroupModalOpen: (open) =>
+      set((s) =>
+        open
+          ? { ...PRIMARY_MODALS_CLOSED, contextMenu: null, newGroupModalOpen: true }
+          : s.newGroupModalOpen
+            ? { newGroupModalOpen: false }
+            : s,
+      ),
     setTasksDrawerOpen: (open) => set({ tasksDrawerOpen: open }),
-    setScriptsModalOpen: (open) => set({ scriptsModalOpen: open }),
+    setScriptsModalOpen: (open) =>
+      set((s) =>
+        open
+          ? { ...PRIMARY_MODALS_CLOSED, contextMenu: null, scriptsModalOpen: true }
+          : s.scriptsModalOpen
+            ? { scriptsModalOpen: false }
+            : s,
+      ),
+    closeTopmostOverlay: () => {
+      const s = get()
+      if (s.confirmState) {
+        s.resolveConfirm(false)
+        return true
+      }
+      if (s.contextMenu) {
+        set({ contextMenu: null })
+        return true
+      }
+      if (s.commandPaletteOpen) {
+        if (s.previewTheme) s.setPreviewTheme(null)
+        set({ commandPaletteOpen: false })
+        return true
+      }
+      if (s.quickOpenModalOpen) {
+        set({ quickOpenModalOpen: false })
+        return true
+      }
+      if (s.scriptsModalOpen) {
+        set({ scriptsModalOpen: false })
+        return true
+      }
+      if (s.newWorkspaceModalOpen) {
+        set({ newWorkspaceModalOpen: false })
+        return true
+      }
+      if (s.newGroupModalOpen) {
+        set({ newGroupModalOpen: false })
+        return true
+      }
+      if (s.permissionDrawerOpen) {
+        set({ permissionDrawerOpen: false })
+        return true
+      }
+      if (s.tasksDrawerOpen) {
+        set({ tasksDrawerOpen: false })
+        return true
+      }
+      return false
+    },
+    setAgentDraft: (paneUid, patch) => {
+      if (!paneUid) return
+      set((s) => {
+        const prev = s.agentDrafts[paneUid] || EMPTY_AGENT_DRAFT
+        return { agentDrafts: { ...s.agentDrafts, [paneUid]: { ...prev, ...patch } } }
+      })
+    },
+    clearAgentDraft: (paneUid) => {
+      if (!paneUid) return
+      set((s) => {
+        if (!(paneUid in s.agentDrafts)) return s
+        const next = { ...s.agentDrafts }
+        delete next[paneUid]
+        return { agentDrafts: next }
+      })
+    },
+    setGroupDraft: (groupId, patch) => {
+      if (!groupId) return
+      set((s) => {
+        const prev = s.groupDrafts[groupId] || EMPTY_GROUP_DRAFT
+        return { groupDrafts: { ...s.groupDrafts, [groupId]: { ...prev, ...patch } } }
+      })
+    },
+    clearGroupDraft: (groupId) => {
+      if (!groupId) return
+      set((s) => {
+        if (!(groupId in s.groupDrafts)) return s
+        const next = { ...s.groupDrafts }
+        delete next[groupId]
+        return { groupDrafts: next }
+      })
+    },
+    recordRecentCommand: (id) => {
+      if (!id) return
+      set((s) => {
+        const next = [id, ...s.recentCommandIds.filter((x) => x !== id)].slice(0, 8)
+        try {
+          localStorage.setItem('dodo-gui-recent-commands', JSON.stringify(next))
+        } catch {
+          // ignore
+        }
+        return { recentCommandIds: next }
+      })
+    },
     toggleFloatingTerminal: async (opts) => {
       const pId = get().activeProjectId
       if (!pId) return

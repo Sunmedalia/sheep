@@ -175,9 +175,9 @@ export const ContextMenu: React.FC = () => {
               <span className="truncate font-medium">{item.label}</span>
             </span>
             {item.shortcut && (
-              <span className="text-[10.5px] font-mono-code shrink-0 opacity-65" style={{ color: 'var(--muted)' }}>
+              <kbd className="dodo-kbd shrink-0 ml-2">
                 {item.shortcut}
-              </span>
+              </kbd>
             )}
           </button>
         )

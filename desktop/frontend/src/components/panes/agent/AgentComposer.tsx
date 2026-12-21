@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { AtSign, FileCode2, ImagePlus, ListPlus, Send, Square, X } from 'lucide-react'
+import { AtSign, ImagePlus, ListPlus, Send, Square, Upload, X } from 'lucide-react'
 import { callRPC } from '../../../api/client'
 import type {
   GUIAvailableModel,
@@ -7,6 +7,8 @@ import type {
   GUIImageAttachment,
   GUISlashCommandDTO,
 } from '../../../api/types'
+import { isIMEComposing } from '../../../utils/ime'
+import { FileTypeIcon } from '../../shared/FileTypeIcon'
 import { PopoverSelect, type PopoverOption } from '../../shared/PopoverSelect'
 
 export interface LongPaste {
@@ -94,6 +96,8 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
   const [mentionCursor, setMentionCursor] = useState(0)
   const [dragOver, setDragOver] = useState(false)
   const prevMentionQueryRef = useRef<string | null>(null)
+  const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const mentionItemRefs = useRef<Array<HTMLButtonElement | null>>([])
 
   // Auto-grow textarea between 44px and 180px.
   useEffect(() => {
@@ -110,6 +114,20 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
         .filter((c) => c.name.toLowerCase().includes(slashToken[1].toLowerCase()))
         .slice(0, 12)
     : []
+
+  useEffect(() => {
+    const el = slashItemRefs.current[slashCursor]
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' })
+    }
+  }, [slashCursor])
+
+  useEffect(() => {
+    const el = mentionItemRefs.current[mentionCursor]
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' })
+    }
+  }, [mentionCursor])
 
   // @file mention autocomplete (active anywhere at end of current text)
   const mentionMatch = !slashToken ? /(?:^|\s)@([^\s@]*)$/.exec(prompt) : null
@@ -317,6 +335,9 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
               {slashMatches.map((cmd, idx) => (
                 <button
                   key={cmd.name}
+                  ref={(el) => {
+                    slashItemRefs.current[idx] = el
+                  }}
                   type="button"
                   onMouseEnter={() => setSlashCursor(idx)}
                   onClick={() => {
@@ -350,13 +371,16 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
               {mentionFiles.map((relPath, idx) => (
                 <button
                   key={relPath}
+                  ref={(el) => {
+                    mentionItemRefs.current[idx] = el
+                  }}
                   type="button"
                   onMouseEnter={() => setMentionCursor(idx)}
                   onClick={() => acceptMention(relPath)}
                   className="w-full px-2.5 py-1.5 rounded-[6px] text-left flex items-center gap-2 text-[11.5px] font-mono-code"
                   style={{ background: idx === mentionCursor ? 'var(--selection)' : 'transparent' }}
                 >
-                  <FileCode2 size={12} style={{ color: 'var(--accent)' }} className="shrink-0" />
+                  <FileTypeIcon name={relPath} size={12} />
                   <span className="truncate">{relPath}</span>
                 </button>
               ))}
@@ -364,9 +388,22 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
           )}
 
           <div
-            className="dodo-glass-composer p-2.5 flex flex-col gap-2"
+            className="dodo-glass-composer relative p-2.5 flex flex-col gap-2"
             style={dragOver ? { borderColor: 'var(--accent)', boxShadow: '0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent)' } : undefined}
           >
+            {dragOver && (
+              <div
+                className="pointer-events-none absolute inset-1 z-20 rounded-[12px] border-2 border-dashed flex items-center justify-center gap-2 text-[12px] font-semibold"
+                style={{
+                  borderColor: 'var(--accent)',
+                  background: 'color-mix(in srgb, var(--accent) 10%, var(--surface))',
+                  color: 'var(--accent)',
+                }}
+              >
+                <Upload size={14} />
+                <span>Drop files or images to attach</span>
+              </div>
+            )}
             <textarea
               ref={textareaRef}
               value={prompt}
@@ -376,6 +413,7 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
               }}
               onPaste={handlePaste}
               onKeyDown={(e) => {
+                if (isIMEComposing(e)) return
                 if (slashMatches.length > 0) {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault()
@@ -395,6 +433,7 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
                   }
                   if (e.key === 'Escape') {
                     e.preventDefault()
+                    e.stopPropagation()
                     setPrompt('')
                     return
                   }
@@ -417,6 +456,7 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
                   }
                   if (e.key === 'Escape') {
                     e.preventDefault()
+                    e.stopPropagation()
                     setMentionFiles([])
                     return
                   }
@@ -531,8 +571,9 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
                 )}
                 <button
                   type="button"
+                  disabled={!prompt.trim() && pastes.length === 0 && images.length === 0}
                   onClick={() => onSubmit(false)}
-                  className="h-7 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-semibold shrink-0 transition-transform hover:scale-[1.02]"
+                  className="h-7 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-semibold shrink-0 transition-all hover:scale-[1.02] disabled:opacity-45 disabled:hover:scale-100 disabled:cursor-not-allowed cursor-pointer"
                   style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
                 >
                   <Send size={12} />

@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
   Archive,
+  ChevronDown,
   Columns2,
   Copy,
   ExternalLink,
@@ -33,7 +34,16 @@ import type {
 } from '../../api/types'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { isIMEComposing } from '../../utils/ime'
 import { ResizableSplit } from '../shared/ResizableSplit'
+import { CodeBlock } from './agent/CodeBlock'
+
+function avatarColor(alias: string): string {
+  const palette = ['#3b82f6', '#8b5cf6', '#ec4899', '#14b8a6', '#f59e0b', '#10b981', '#6366f1', '#f97316']
+  let hash = 0
+  for (let i = 0; i < alias.length; i++) hash = (hash * 31 + alias.charCodeAt(i)) | 0
+  return palette[Math.abs(hash) % palette.length]
+}
 
 type GroupView = 'timeline' | 'compare'
 
@@ -65,6 +75,19 @@ const markdownLinkComponents = {
       </a>
     )
   },
+  pre({ children }: { children?: React.ReactNode }) {
+    const arr = React.Children.toArray(children)
+    const child = React.isValidElement<{ className?: string; children?: React.ReactNode }>(arr[0])
+      ? arr[0]
+      : null
+    if (!child) {
+      return <CodeBlock code={String(children ?? '').replace(/\n$/, '')} />
+    }
+    const className = child.props?.className || ''
+    const langMatch = /language-([^\s]+)/.exec(className)
+    const rawCode = String(child.props?.children || '').replace(/\n$/, '')
+    return <CodeBlock language={langMatch?.[1]} code={rawCode} />
+  },
 }
 
 export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
@@ -81,6 +104,8 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     openContextMenu,
     requestConfirm,
     toast,
+    setGroupDraft,
+    clearGroupDraft,
   } = useWorkbenchStore(useShallow((s) => ({
     activeProjectId: s.activeProjectId,
     groupList: s.groupList,
@@ -94,6 +119,8 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     openContextMenu: s.openContextMenu,
     requestConfirm: s.requestConfirm,
     toast: s.toast,
+    setGroupDraft: s.setGroupDraft,
+    clearGroupDraft: s.clearGroupDraft,
   })))
 
   const [selectedGroupId, setSelectedGroupId] = useState(pane.groupId || '')
@@ -123,10 +150,30 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const [memberWT, setMemberWT] = useState<'shared' | 'worktree'>('shared')
   const [memberPriv, setMemberPriv] = useState('full')
 
+  const storedDraft = useWorkbenchStore((s) => (selectedGroupId ? s.groupDrafts[selectedGroupId] : undefined))
   const [draft, setDraft] = useState('')
   const [replyToCode, setReplyToCode] = useState<string | null>(null)
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
+  const loadedDraftGroupRef = useRef<string>('')
+
+  useEffect(() => {
+    if (!selectedGroupId) return
+    if (loadedDraftGroupRef.current === selectedGroupId) return
+    loadedDraftGroupRef.current = selectedGroupId
+    const next = useWorkbenchStore.getState().groupDrafts[selectedGroupId]
+    setDraft(next?.draft ?? '')
+    setReplyToCode(next?.replyToCode ?? null)
+  }, [selectedGroupId, storedDraft])
+
+  useEffect(() => {
+    if (!selectedGroupId || loadedDraftGroupRef.current !== selectedGroupId) return
+    if (!draft && !replyToCode) {
+      clearGroupDraft(selectedGroupId)
+    } else {
+      setGroupDraft(selectedGroupId, { draft, replyToCode })
+    }
+  }, [selectedGroupId, draft, replyToCode, setGroupDraft, clearGroupDraft])
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -367,6 +414,7 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
       }
       setDraft('')
       setReplyToCode(null)
+      clearGroupDraft(selectedGroupId)
       setMentionQuery(null)
       await loadGroupState(selectedGroupId)
       window.setTimeout(() => {
@@ -443,29 +491,36 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         style={{ background: 'var(--raised)', borderBottom: '1px solid var(--border)' }}
       >
         <div className="flex items-center gap-1.5 min-w-0">
-          <select
-            value={selectedGroupId}
-            onChange={(e) => {
-              const nextId = e.target.value
-              setSelectedGroupId(nextId)
-              setSelectedRound(0)
-              setSearchResults(null)
-              if (activeProjectId && nextId) {
-                void callRPC(activeProjectId, 'gui.group.set_pane', {
-                  target: pane.uid,
-                  groupId: nextId,
-                }).catch(() => { /* ignore */ })
-              }
-            }}
-            className="h-6 px-1.5 rounded text-[11.5px] font-semibold font-mono-code outline-none max-w-[160px]"
-            style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
-          >
-            {groupList.map((g) => (
-              <option key={g.id} value={g.id}>
-                #{g.name}{g.archived ? ' (archived)' : ''}
-              </option>
-            ))}
-          </select>
+          <div className="relative inline-flex items-center">
+            <select
+              value={selectedGroupId}
+              onChange={(e) => {
+                const nextId = e.target.value
+                setSelectedGroupId(nextId)
+                setSelectedRound(0)
+                setSearchResults(null)
+                if (activeProjectId && nextId) {
+                  void callRPC(activeProjectId, 'gui.group.set_pane', {
+                    target: pane.uid,
+                    groupId: nextId,
+                  }).catch(() => { /* ignore */ })
+                }
+              }}
+              className="appearance-none h-6 pl-2 pr-6 rounded-[7px] text-[11.5px] font-semibold font-mono-code outline-none max-w-[175px] cursor-pointer"
+              style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+            >
+              {groupList.map((g) => (
+                <option key={g.id} value={g.id}>
+                  #{g.name}{g.archived ? ' (archived)' : ''}
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              size={11}
+              className="pointer-events-none absolute right-1.5 opacity-65"
+              style={{ color: 'var(--muted)' }}
+            />
+          </div>
 
           <button
             type="button"
@@ -782,8 +837,14 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
+                            className="w-5 h-5 rounded-[6px] text-[10px] font-bold flex items-center justify-center shrink-0 uppercase text-white"
+                            style={{ background: isHuman ? 'var(--accent)' : avatarColor(m.senderAlias || 'a') }}
+                          >
+                            {(m.senderAlias || '?').slice(0, 1)}
+                          </span>
+                          <span
                             className="font-semibold font-mono-code"
-                            style={{ color: isHuman ? 'var(--accent)' : isDecision ? 'var(--warning)' : 'var(--success)' }}
+                            style={{ color: isHuman ? 'var(--accent)' : isDecision ? 'var(--warning)' : 'var(--fg)' }}
                           >
                             @{m.senderAlias}
                           </span>
@@ -980,10 +1041,7 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
               </div>
             )}
 
-            <div
-              className="rounded-[var(--radius)] p-2 flex items-end gap-2"
-              style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
-            >
+            <div className="dodo-glass-composer p-2 flex items-end gap-2">
               <textarea
                 ref={textareaRef}
                 value={draft}
@@ -994,10 +1052,12 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                   setMentionQuery(m ? m[1] : null)
                 }}
                 onKeyDown={(e) => {
+                  if (isIMEComposing(e)) return
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault()
                     void runSlashOrSend(draft)
                   } else if (e.key === 'Escape') {
+                    e.stopPropagation()
                     setMentionQuery(null)
                   }
                 }}
@@ -1008,10 +1068,10 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
               />
               <button
                 type="button"
-                disabled={sending}
+                disabled={sending || !draft.trim()}
                 onClick={() => void runSlashOrSend(draft)}
-                className="h-7 px-3 rounded-[var(--radius-sm)] text-[12px] font-semibold inline-flex items-center gap-1 shrink-0"
-                style={{ background: 'var(--accent)', color: 'var(--on-accent)', opacity: sending ? 0.65 : 1 }}
+                className="h-7 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
               >
                 <Send size={12} />
                 <span>Send</span>

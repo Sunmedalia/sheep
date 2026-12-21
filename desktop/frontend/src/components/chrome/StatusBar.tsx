@@ -52,7 +52,10 @@ export const StatusBar: React.FC = () => {
       }
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setHiddenOpen(false)
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setHiddenOpen(false)
+      }
     }
     document.addEventListener('mousedown', onDocDown)
     window.addEventListener('keydown', onKey)
@@ -84,7 +87,7 @@ export const StatusBar: React.FC = () => {
       style={{ height: 'var(--statusbar-h)' }}
       className="dodo-statusbar flex items-center justify-between gap-3 px-3 text-[11px] shrink-0 select-none relative z-20"
     >
-      <div className="flex items-center gap-3 min-w-0">
+      <div className="flex items-center gap-2.5 min-w-0">
         <span className="inline-flex items-center gap-1.5 shrink-0">
           <span className="w-2 h-2 rounded-full" style={{ background: connColor }} />
           <span className="capitalize font-medium" style={{ color: 'var(--topbar-fg)' }}>
@@ -94,23 +97,27 @@ export const StatusBar: React.FC = () => {
         </span>
 
         {snapshot?.root && (
-          <button
-            type="button"
-            onClick={() => {
-              void navigator.clipboard?.writeText(snapshot.root)
-              toast('Copied project root path', 'success')
-            }}
-            title="Click to copy project path"
-            className="font-mono-code truncate max-w-[260px] hidden sm:inline opacity-80 hover:opacity-100 hover:underline"
-          >
-            {snapshot.root}
-          </button>
+          <>
+            <span className="h-3 w-px shrink-0 opacity-25" style={{ background: 'var(--topbar-muted)' }} />
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(snapshot.root)
+                toast('Copied project root path', 'success')
+              }}
+              title="Click to copy project path"
+              className="font-mono-code truncate max-w-[260px] hidden sm:inline opacity-80 hover:opacity-100 hover:underline cursor-pointer"
+            >
+              {snapshot.root}
+            </button>
+          </>
         )}
 
+        <span className="h-3 w-px shrink-0 opacity-25" style={{ background: 'var(--topbar-muted)' }} />
         <button
           type="button"
           onClick={() => (waitingAgents > 0 ? setPermissionDrawerOpen(true) : setSidebarMode('agents'))}
-          className="tabular-nums shrink-0 hover:underline"
+          className="tabular-nums shrink-0 hover:underline cursor-pointer"
           style={{ color: waitingAgents > 0 ? 'var(--warning)' : 'var(--topbar-muted)' }}
         >
           {runningAgents} running{waitingAgents > 0 ? ` · ${waitingAgents} waiting` : ''}

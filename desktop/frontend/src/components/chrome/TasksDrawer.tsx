@@ -164,18 +164,6 @@ export const TasksDrawer: React.FC = () => {
     setSelectedTaskId('')
   }, [selectedRunId])
 
-  useEffect(() => {
-    if (!tasksDrawerOpen) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        setTasksDrawerOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [tasksDrawerOpen, setTasksDrawerOpen])
-
   const loadPS = useCallback(async () => {
     if (!activeProjectId) return
     try {
@@ -396,7 +384,7 @@ export const TasksDrawer: React.FC = () => {
               type="button"
               onClick={() => void handleResolveGate(gate, opt)}
               className="h-6 px-2 rounded text-[10.5px] font-medium hover:opacity-90"
-              style={{ background: 'var(--warning)', color: '#101318' }}
+              style={{ background: 'var(--warning)', color: 'var(--on-warning)' }}
             >
               {opt}
             </button>
@@ -556,7 +544,7 @@ export const TasksDrawer: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5">
-            <div className="flex rounded-[var(--radius-sm)] p-0.5" style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}>
+            <div className="dodo-segmented">
               {(
                 [
                   { id: 'kanban', label: 'Kanban', icon: KanbanSquare },
@@ -573,11 +561,7 @@ export const TasksDrawer: React.FC = () => {
                     key={t.id}
                     type="button"
                     onClick={() => setView(t.id)}
-                    className="h-6 px-2 rounded-[4px] text-[11px] font-medium flex items-center gap-1"
-                    style={{
-                      background: active ? 'var(--raised)' : 'transparent',
-                      color: active ? 'var(--fg)' : 'var(--muted)',
-                    }}
+                    className={`dodo-segmented-item cursor-pointer ${active ? 'dodo-segmented-active' : ''}`}
                   >
                     <Icon size={12} />
                     <span>{t.label}</span>
@@ -806,7 +790,7 @@ export const TasksDrawer: React.FC = () => {
                           setTasksDrawerOpen(false)
                         }}
                         className="h-7 px-2 rounded text-[11px] font-semibold"
-                        style={{ background: 'var(--warning)', color: '#101318' }}
+                        style={{ background: 'var(--warning)', color: 'var(--on-warning)' }}
                       >
                         Resolve Block
                       </button>
@@ -960,21 +944,32 @@ export const TasksDrawer: React.FC = () => {
             <div className="grid grid-cols-5 gap-3 min-w-[820px] h-full">
               {(
                 [
-                  { id: 'pending', label: 'Pending' },
-                  { id: 'running', label: 'Running' },
-                  { id: 'blocked', label: 'Blocked / Gate' },
-                  { id: 'done', label: 'Done' },
-                  { id: 'failed', label: 'Failed' },
-                ] as Array<{ id: KanbanColID; label: string }>
+                  { id: 'pending', label: 'Pending', color: 'var(--muted)' },
+                  { id: 'running', label: 'Running', color: 'var(--accent)' },
+                  { id: 'blocked', label: 'Blocked / Gate', color: 'var(--warning)' },
+                  { id: 'done', label: 'Done', color: 'var(--success)' },
+                  { id: 'failed', label: 'Failed', color: 'var(--danger)' },
+                ] as Array<{ id: KanbanColID; label: string; color: string }>
               ).map((col) => (
                 <div
                   key={col.id}
-                  className="flex flex-col gap-2 rounded-[var(--radius)] p-2 min-h-[200px]"
-                  style={{ background: 'color-mix(in srgb, var(--chrome) 70%, transparent)', border: '1px solid var(--border)' }}
+                  className="flex flex-col gap-2 rounded-[var(--radius)] p-2.5 min-h-[200px]"
+                  style={{
+                    background: `color-mix(in srgb, ${col.color} 4%, var(--bg))`,
+                    border: '1px solid var(--glass-border)',
+                  }}
                 >
-                  <div className="flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--muted)' }}>
-                    <span>{col.label}</span>
-                    <span className="tabular-nums">{grouped[col.id].length}</span>
+                  <div className="flex items-center justify-between px-1 text-[10.5px] font-semibold uppercase tracking-wider" style={{ color: 'var(--muted)' }}>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full" style={{ background: col.color }} />
+                      <span>{col.label}</span>
+                    </span>
+                    <span
+                      className="px-1.5 py-0.2 rounded-full text-[10px] tabular-nums"
+                      style={{ background: 'var(--raised)', color: 'var(--fg)', border: '1px solid var(--glass-border)' }}
+                    >
+                      {grouped[col.id].length}
+                    </span>
                   </div>
                   <div className="flex flex-col gap-2 overflow-y-auto">
                     {grouped[col.id].map(renderTaskCard)}

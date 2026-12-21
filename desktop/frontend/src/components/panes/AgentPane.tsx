@@ -128,7 +128,7 @@ export const PermissionCard: React.FC<{
           type="button"
           onClick={() => onDecision('allow')}
           className="h-7 px-3.5 rounded-[7px] text-[11.5px] font-semibold"
-          style={{ background: 'var(--success)', color: '#0e1412' }}
+          style={{ background: 'var(--success)', color: 'var(--on-success)' }}
         >
           Allow Once
         </button>
@@ -169,6 +169,8 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     clearCitation,
     openContextMenu,
     toast,
+    setAgentDraft,
+    clearAgentDraft,
   } = useWorkbenchStore(useShallow((s) => ({
     activeProjectId: s.activeProjectId,
     snapshot: s.snapshot,
@@ -182,13 +184,16 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     clearCitation: s.clearCitation,
     openContextMenu: s.openContextMenu,
     toast: s.toast,
+    setAgentDraft: s.setAgentDraft,
+    clearAgentDraft: s.clearAgentDraft,
   })))
 
+  const storedDraft = useWorkbenchStore((s) => s.agentDrafts[pane.uid])
   const ag = agentSnapshots[pane.uid]
-  const [prompt, setPrompt] = useState('')
-  const [images, setImages] = useState<GUIImageAttachment[]>([])
-  const [pastes, setPastes] = useState<LongPaste[]>([])
-  const [effort, setEffort] = useState('')
+  const [prompt, setPrompt] = useState(() => storedDraft?.prompt ?? '')
+  const [images, setImages] = useState<GUIImageAttachment[]>(() => storedDraft?.images ?? [])
+  const [pastes, setPastes] = useState<LongPaste[]>(() => storedDraft?.pastes ?? [])
+  const [effort, setEffort] = useState(() => storedDraft?.effort ?? '')
   const [planOpen, setPlanOpen] = useState(true)
   const [showJumpBottom, setShowJumpBottom] = useState(false)
 
@@ -206,6 +211,49 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const prevEffortSyncRef = useRef<{ key: string; effort: string } | null>(null)
   const historyReqSeqRef = useRef(0)
   const historyTimerRef = useRef<number | null>(null)
+  const historyWrapRef = useRef<HTMLDivElement>(null)
+  const rewindWrapRef = useRef<HTMLDivElement>(null)
+  const toolbarRef = useRef<HTMLDivElement>(null)
+  const didMountDraftRef = useRef(false)
+
+  useEffect(() => {
+    if (!didMountDraftRef.current) {
+      didMountDraftRef.current = true
+      return
+    }
+    if (!prompt && pastes.length === 0 && images.length === 0 && !effort) {
+      clearAgentDraft(pane.uid)
+    } else {
+      setAgentDraft(pane.uid, { prompt, pastes, images, effort })
+    }
+  }, [pane.uid, prompt, pastes, images, effort, setAgentDraft, clearAgentDraft])
+
+  useEffect(() => {
+    if (!historyOpen && !rewindOpen) return
+    const onDocDown = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (toolbarRef.current?.contains(target)) return
+      if (historyOpen && historyWrapRef.current && !historyWrapRef.current.contains(target)) {
+        setHistoryOpen(false)
+      }
+      if (rewindOpen && rewindWrapRef.current && !rewindWrapRef.current.contains(target)) {
+        setRewindOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setHistoryOpen(false)
+        setRewindOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDocDown)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      document.removeEventListener('mousedown', onDocDown)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [historyOpen, rewindOpen])
 
   useEffect(() => {
     void refreshAgent(pane.uid)
@@ -331,6 +379,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     setPastes([])
     const attach = images
     setImages([])
+    clearAgentDraft(pane.uid)
     stickBottomRef.current = true
     await sendAgentPrompt(pane.uid, finalPrompt, {
       images: attach.length > 0 ? attach : undefined,
@@ -365,8 +414,9 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     <div className="relative flex flex-col w-full h-full min-w-0 min-h-0" style={{ background: 'transparent' }}>
       {/* Streamlined Agent Top Toolbar */}
       <div
-        className="px-3 h-9 flex items-center justify-between gap-2 shrink-0 select-none"
-        style={{ background: 'transparent', borderBottom: '1px solid var(--border)' }}
+        ref={toolbarRef}
+        className="px-3 h-8 flex items-center justify-between gap-2 shrink-0 select-none"
+        style={{ background: 'color-mix(in srgb, var(--raised) 35%, transparent)', borderBottom: '1px solid var(--glass-border)' }}
       >
         <div className="flex items-center gap-2 min-w-0">
           {agentOptions.length > 0 ? (
@@ -460,8 +510,9 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
       {/* Floating History Overlay */}
       {historyOpen && (
         <div
+          ref={historyWrapRef}
           data-testid="agent-history-panel"
-          className="dodo-glass-sheet absolute top-11 right-3 z-40 w-[340px] max-w-[calc(100%-24px)] p-3 flex flex-col gap-2 max-h-72"
+          className="dodo-glass-sheet absolute top-10 right-3 z-40 w-[340px] max-w-[calc(100%-24px)] p-3 flex flex-col gap-2 max-h-72"
         >
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
@@ -527,8 +578,9 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
       {/* Floating Rewind Overlay */}
       {rewindOpen && (
         <div
+          ref={rewindWrapRef}
           data-testid="agent-rewind-panel"
-          className="dodo-glass-sheet absolute top-11 right-3 z-40 w-[360px] max-w-[calc(100%-24px)] p-3 flex flex-col gap-2 max-h-72"
+          className="dodo-glass-sheet absolute top-10 right-3 z-40 w-[360px] max-w-[calc(100%-24px)] p-3 flex flex-col gap-2 max-h-72"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[12px] font-semibold">Rewind Checkpoints</span>
@@ -564,7 +616,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                     type="button"
                     onClick={() => void handleRewind(pt)}
                     className="h-6 px-2.5 rounded-full text-[10.5px] font-semibold shrink-0"
-                    style={{ background: 'var(--warning)', color: '#101318' }}
+                    style={{ background: 'var(--warning)', color: 'var(--on-warning)' }}
                   >
                     Rewind
                   </button>

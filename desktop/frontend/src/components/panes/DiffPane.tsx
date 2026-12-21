@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
   Columns2,
   Copy,
   ExternalLink,
@@ -24,8 +25,35 @@ import type {
 } from '../../api/types'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { EmptyState } from '../shared/EmptyState'
+import { FileTypeIcon } from '../shared/FileTypeIcon'
 import { ResizableSplit } from '../shared/ResizableSplit'
 import { WordDiffLine } from '../shared/SyntaxLine'
+
+function DiffBars({ added, removed }: { added: number; removed: number }) {
+  const total = added + removed
+  const boxes = 5
+  const addCount = total === 0 ? 0 : Math.min(boxes, Math.max(added > 0 ? 1 : 0, Math.round((added / total) * boxes)))
+  const delCount = total === 0 ? 0 : Math.min(boxes - addCount, Math.max(removed > 0 ? 1 : 0, Math.round((removed / total) * boxes)))
+  return (
+    <span className="inline-flex items-center gap-[2px] shrink-0" aria-hidden="true">
+      {Array.from({ length: boxes }).map((_, i) => (
+        <span
+          key={i}
+          className="w-[4.5px] h-[4.5px] rounded-[1px]"
+          style={{
+            background:
+              i < addCount
+                ? 'var(--success)'
+                : i < addCount + delCount
+                  ? 'var(--danger)'
+                  : 'color-mix(in srgb, var(--muted) 26%, transparent)',
+          }}
+        />
+      ))}
+    </span>
+  )
+}
 
 type SubTab = 'diff' | 'branches' | 'history'
 type ViewMode = 'unified' | 'split'
@@ -213,28 +241,25 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         className="h-9 px-2.5 flex items-center justify-between gap-2 shrink-0 select-none overflow-x-auto"
         style={{ background: 'var(--raised)', borderBottom: '1px solid var(--border)' }}
       >
-        <div className="flex items-center gap-1">
-          {(
-            [
-              { id: 'diff', label: `Diff (${diff?.summary.pendingFiles ?? files.length})` },
-              { id: 'branches', label: 'Branches' },
-              { id: 'history', label: 'History' },
-            ] as Array<{ id: SubTab; label: string }>
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setSubTab(t.id)}
-              className="h-6 px-2.5 rounded-[var(--radius-sm)] text-[11.5px] font-medium transition-colors"
-              style={{
-                background: subTab === t.id ? 'var(--raised)' : 'transparent',
-                color: subTab === t.id ? 'var(--fg)' : 'var(--muted)',
-                border: subTab === t.id ? '1px solid var(--border)' : '1px solid transparent',
-              }}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div className="flex items-center gap-1.5">
+          <div className="dodo-segmented">
+            {(
+              [
+                { id: 'diff', label: `Diff (${diff?.summary.pendingFiles ?? files.length})` },
+                { id: 'branches', label: 'Branches' },
+                { id: 'history', label: 'History' },
+              ] as Array<{ id: SubTab; label: string }>
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id)}
+                className={`dodo-segmented-item cursor-pointer ${subTab === t.id ? 'dodo-segmented-active' : ''}`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
           {diff?.branch && (
             <span
               className="ml-1.5 inline-flex items-center gap-1 text-[10.5px] font-mono-code px-1.5 py-0.5 rounded"
@@ -251,16 +276,12 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         <div className="flex items-center gap-1.5 shrink-0">
           {subTab === 'diff' && (
             <>
-              <div className="flex items-center p-0.5 rounded" style={{ background: 'var(--bg)' }}>
+              <div className="dodo-segmented">
                 <button
                   type="button"
                   onClick={() => setViewMode('unified')}
                   title="Unified Diff"
-                  className="h-5 px-1.5 rounded flex items-center gap-1 text-[10.5px]"
-                  style={{
-                    background: viewMode === 'unified' ? 'var(--raised)' : 'transparent',
-                    color: viewMode === 'unified' ? 'var(--fg)' : 'var(--muted)',
-                  }}
+                  className={`dodo-segmented-item cursor-pointer ${viewMode === 'unified' ? 'dodo-segmented-active' : ''}`}
                 >
                   <Rows2 size={11} />
                   <span>Unified</span>
@@ -269,11 +290,7 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                   type="button"
                   onClick={() => setViewMode('split')}
                   title="Side-by-Side Diff"
-                  className="h-5 px-1.5 rounded flex items-center gap-1 text-[10.5px]"
-                  style={{
-                    background: viewMode === 'split' ? 'var(--raised)' : 'transparent',
-                    color: viewMode === 'split' ? 'var(--fg)' : 'var(--muted)',
-                  }}
+                  className={`dodo-segmented-item cursor-pointer ${viewMode === 'split' ? 'dodo-segmented-active' : ''}`}
                 >
                   <Columns2 size={11} />
                   <span>Split</span>
@@ -411,18 +428,22 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                         style={{ background: active ? 'var(--selection)' : undefined }}
                       >
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="font-mono-code text-[10.5px] font-bold shrink-0" style={{ color: badgeColor }}>
+                          <span className="font-mono-code text-[10px] font-bold shrink-0 w-3 text-center" style={{ color: badgeColor }}>
                             {badge}
                           </span>
+                          <FileTypeIcon name={f.relPath} size={12} />
                           <span className="text-[11.5px] font-mono-code truncate flex-1">{f.relPath}</span>
                         </div>
-                        <div className="flex items-center justify-between text-[10px] font-mono-code pl-4 tabular-nums">
+                        <div className="flex items-center justify-between text-[10px] font-mono-code pl-4 tabular-nums gap-2">
                           <span style={{ color: 'var(--muted)' }}>
                             {f.source === 'native-agent' ? 'agent' : 'git'}
                           </span>
-                          <span>
-                            <span style={{ color: 'var(--diff-add-fg)' }}>+{f.added}</span>{' '}
-                            <span style={{ color: 'var(--diff-del-fg)' }}>-{f.removed}</span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <DiffBars added={f.added} removed={f.removed} />
+                            <span>
+                              <span style={{ color: 'var(--diff-add-fg)' }}>+{f.added}</span>{' '}
+                              <span style={{ color: 'var(--diff-del-fg)' }}>-{f.removed}</span>
+                            </span>
                           </span>
                         </div>
                       </button>
@@ -434,8 +455,16 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
             secondary={
               <div className="flex-1 min-w-0 min-h-0 overflow-auto" style={{ background: 'var(--surface)' }}>
             {!selectedFile ? (
-              <div className="w-full h-full flex items-center justify-center text-[13px]" style={{ color: 'var(--muted)' }}>
-                {files.length === 0 ? 'All changes reviewed.' : 'Select a file to review.'}
+              <div className="w-full h-full flex items-center justify-center">
+                <EmptyState
+                  icon={<CheckCircle2 size={22} style={{ color: 'var(--success)' }} />}
+                  title={files.length === 0 ? 'All changes reviewed' : 'Select a file to review'}
+                  description={
+                    files.length === 0
+                      ? 'Your working tree is clean with no pending diffs.'
+                      : 'Choose a changed file from the list on the left to inspect hunks.'
+                  }
+                />
               </div>
             ) : (
               <div className="flex flex-col">
@@ -486,7 +515,7 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                         })
                       }
                       className="h-6 px-2 rounded text-[11px] font-semibold inline-flex items-center gap-1"
-                      style={{ background: 'var(--success)', color: '#0f1412' }}
+                      style={{ background: 'var(--success)', color: 'var(--on-success)' }}
                     >
                       <Check size={11} />
                       <span>Accept File</span>
