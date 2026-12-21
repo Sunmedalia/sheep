@@ -420,6 +420,43 @@ export interface GUIDiffFileDTO {
   added: number
   removed: number
   canUndo?: boolean
+  gitStaged?: boolean
+  gitUnstaged?: boolean
+  gitUntracked?: boolean
+  gitConflicted?: boolean
+  gitIndex?: string
+  gitWorktree?: string
+  hunks: GUIDiffHunkDTO[]
+}
+
+export interface GUIGitStatusFileDTO {
+  path: string
+  oldPath?: string
+  index?: string
+  worktree?: string
+  staged?: boolean
+  unstaged?: boolean
+  untracked?: boolean
+  conflicted?: boolean
+}
+
+export interface GUIGitCommitFileDTO {
+  path: string
+  oldPath?: string
+  status: string
+}
+
+export interface GUIGitCommitDiffDTO {
+  hash?: string
+  path: string
+  oldPath?: string
+  status?: string
+  oldLabel?: string
+  newLabel?: string
+  binary?: boolean
+  tooLarge?: boolean
+  added: number
+  removed: number
   hunks: GUIDiffHunkDTO[]
 }
 
@@ -431,9 +468,11 @@ export interface GUIDiffSnapshotResponse {
   behind?: number
   detached?: boolean
   reloading?: boolean
+  mergeInProgress?: boolean
   summary: GUIDiffSummaryDTO
   issues: GUIDiffIssueDTO[]
   files: GUIDiffFileDTO[]
+  gitFiles: GUIGitStatusFileDTO[]
 }
 
 export interface GUIGitBranchDTO {
@@ -455,13 +494,21 @@ export interface GUIGitCommitDTO {
   date?: string
   refs?: string
   subject: string
+  files?: GUIGitCommitFileDTO[]
 }
 
 export interface GUIGitResponse {
   ok: boolean
   branch?: string
+  upstream?: string
+  ahead?: number
+  behind?: number
+  mergeInProgress?: boolean
+  output?: string
   branches: GUIGitBranchDTO[]
   commits: GUIGitCommitDTO[]
+  gitFiles?: GUIGitStatusFileDTO[]
+  commitDiff?: GUIGitCommitDiffDTO
 }
 
 // --- Files Viewer & Quick Open ---
@@ -510,10 +557,32 @@ export interface GroupPolicyDTO {
   dispatchMode: string
   requireMention: boolean
   allowAgentMentions: boolean
+  autoAgentMentions?: boolean
+  allowAgentBroadcast?: boolean
   maxAgentHops: number
+  maxDispatchesPerRound?: number
   replyTimeoutSec: number
   roundTimeoutSec?: number
   maxParallelAgents?: number
+  contextWindowMsgs?: number
+  contextMaxBytes?: number
+}
+
+export interface GroupPendingTriggerDTO {
+  roundSeq: number
+  reason: string
+  hopDepth: number
+  triggerMsgSeq: number
+  triggerMsgCode: string
+  senderAlias: string
+  targetAliases?: string[]
+}
+
+export interface GroupLoopGuardDTO {
+  consecutiveHops: number
+  paused: boolean
+  pauseReason?: string
+  pending?: GroupPendingTriggerDTO[]
 }
 
 export interface GroupDTO {
@@ -522,6 +591,7 @@ export interface GroupDTO {
   topic?: string
   workspaceId?: number
   policy: GroupPolicyDTO
+  loopGuard?: GroupLoopGuardDTO
   archived?: boolean
   memberCount?: number
   msgCount?: number
@@ -541,6 +611,7 @@ export interface GroupMemberDTO {
   paneRef?: string
   worktreeMode?: string
   managedHidden?: boolean
+  hidden?: boolean
   providerOverride?: string
   modelOverride?: string
   privilegeMode?: string
@@ -550,6 +621,9 @@ export interface GroupMemberDTO {
   status?: string
   tool?: string
   hooked?: boolean
+  inputTokens?: number
+  outputTokens?: number
+  sessionResumed?: boolean
 }
 
 export interface GroupFileRefDTO {
@@ -632,9 +706,13 @@ export interface GroupResponseDTO {
   presets?: GroupPresetDTO[]
   hasMore?: boolean
   timedOut?: boolean
+  loopPaused?: boolean
+  unknownMentions?: string[]
   cancelled?: number
   resetMembers?: number
   compactedMembers?: number
+  markdown?: string
+  council?: unknown
 }
 
 // --- Inbox ---
@@ -647,8 +725,13 @@ export interface InboxMessageDTO {
   workspace?: string
   paneId?: number
   paneRef?: string
+  paneTag?: string
   replyTo?: number
   replyToCode?: string
+  supersedes?: number
+  supersedesCode?: string
+  supersededBy?: number
+  supersededByCode?: string
   from: string
   to?: string
   kind?: string
@@ -659,8 +742,9 @@ export interface InboxMessageDTO {
   recipientName?: string
   recipientRef?: string
   expired?: boolean
-  repliedBy?: string[]
-  readBy?: Record<string, string>
+  expiredReason?: string
+  repliedBy?: Record<string, number | string> | string[]
+  readBy?: Record<string, number | string>
 }
 
 export interface MuxInboxResponseDTO {

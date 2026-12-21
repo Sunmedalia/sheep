@@ -54,9 +54,13 @@ export interface AgentDraft {
   effort: string
 }
 
+export type GroupComposerMode = 'ask' | 'discuss' | 'council' | 'critique' | 'summarize'
+
 export interface GroupDraft {
   draft: string
   replyToCode: string | null
+  mode?: GroupComposerMode
+  targets?: string[]
 }
 
 export interface WorkbenchState {
@@ -162,6 +166,7 @@ export interface WorkbenchState {
   focusOrOpenPaneKind: (kind: 'diff' | 'files' | 'group' | 'inbox' | 'config' | 'terminal' | 'agent') => Promise<void>
   openFileInPane: (path: string, line?: number) => Promise<void>
   openGroupInPane: (groupId: string) => Promise<void>
+  jumpToPaneTarget: (opts: { paneRef?: string; paneId?: number; workspaceId?: number }) => Promise<boolean>
   toggleZenMode: () => void
   togglePassthroughLock: () => void
   setDensity: (d: DensityMode) => void
@@ -245,7 +250,7 @@ const PRIMARY_MODALS_CLOSED = {
 }
 
 const EMPTY_AGENT_DRAFT: AgentDraft = { prompt: '', pastes: [], images: [], effort: '' }
-const EMPTY_GROUP_DRAFT: GroupDraft = { draft: '', replyToCode: null }
+const EMPTY_GROUP_DRAFT: GroupDraft = { draft: '', replyToCode: null, mode: 'ask', targets: [] }
 
 function normalizeSnapshot(snap: GUISnapshotResponse): GUISnapshotResponse {
   return {
@@ -1009,6 +1014,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       } catch (err) {
         get().toast(err instanceof Error ? err.message : 'Failed to open group', 'danger')
       }
+    },
+    jumpToPaneTarget: async ({ paneRef, paneId, workspaceId }) => {
+      const snap = get().snapshot
+      if (snap) {
+        for (const ws of snap.workspaces) {
+          for (const tab of ws.tabs) {
+            for (const p of tab.panes) {
+              if (paneRef && p.ref === paneRef) {
+                await get().switchWorkspace(ws.id, tab.id, p.id)
+                return true
+              }
+              if (paneId && p.id === paneId && (!workspaceId || ws.id === workspaceId)) {
+                await get().switchWorkspace(ws.id, tab.id, p.id)
+                return true
+              }
+            }
+          }
+        }
+      }
+      if (paneRef) {
+        await get().focusPane(paneRef)
+        return true
+      }
+      return false
     },
     toggleZenMode: () => set((s) => ({ zenMode: !s.zenMode })),
     togglePassthroughLock: () =>

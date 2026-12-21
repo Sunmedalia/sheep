@@ -134,3 +134,136 @@ func TestGUIPhase2DiffFilesGitAndGroup(t *testing.T) {
 		t.Fatal("expected opened group pane with groupId=grp_demo in gui.snapshot")
 	}
 }
+
+func TestGUIPhase2GitWorkbenchOps(t *testing.T) {
+	dir := initTempGitRepo(t)
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        dir,
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	// 1. Diff snapshot exposes gitFiles alongside review files
+	diffSnap := callTestRPC[daemon.GUIDiffSnapshotResponse](t, mgr, daemon.ActionGUIDiffSnapshot, daemon.GUIDiffSnapshotRequest{Refresh: true})
+	if len(diffSnap.GitFiles) != 1 || diffSnap.GitFiles[0].Path != "main.go" || !diffSnap.GitFiles[0].Unstaged {
+		t.Fatalf("expected 1 unstaged gitFile main.go, got %+v", diffSnap.GitFiles)
+	}
+	if !diffSnap.Files[0].GitUnstaged || diffSnap.Files[0].GitStaged {
+		t.Fatalf("expected review file gitUnstaged=true gitStaged=false, got %+v", diffSnap.Files[0])
+	}
+
+	// 2. Accept file in review, verify gitFiles still shows main.go and file_diff works
+	callTestRPC[daemon.GUIDiffSnapshotResponse](t, mgr, daemon.ActionGUIDiffAction, daemon.GUIDiffActionRequest{
+		Op:          "accept_file",
+		AbsPath:     diffSnap.Files[0].AbsPath,
+		ExpectedRev: diffSnap.Files[0].Rev,
+	})
+	afterAcc := callTestRPC[daemon.GUIDiffSnapshotResponse](t, mgr, daemon.ActionGUIDiffSnapshot, daemon.GUIDiffSnapshotRequest{Refresh: false})
+	if len(afterAcc.Files) != 0 || len(afterAcc.GitFiles) != 1 {
+		t.Fatalf("expected 0 review files and 1 gitFile after accept, got files=%d gitFiles=%d", len(afterAcc.Files), len(afterAcc.GitFiles))
+	}
+	fileDiff := callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{
+		Op:   "file_diff",
+		Path: "main.go",
+	})
+	if fileDiff.CommitDiff == nil || len(fileDiff.CommitDiff.Hunks) == 0 {
+		t.Fatalf("expected file_diff hunks for main.go, got %+v", fileDiff.CommitDiff)
+	}
+
+	// 3. Path traversal rejection
+	if _, err := mgr.HandleControlRPC(context.Background(), daemon.ActionGUIGit, mustMarshalJSON(t, daemon.GUIGitRequest{
+		Op:   "file_diff",
+		Path: "../secret",
+	})); err == nil {
+		t.Fatal("expected path traversal error for ../secret")
+	}
+
+	// 4. Stage / unstage / stage_all / commit
+	st := callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{
+		Op:   "stage_file",
+		Path: "main.go",
+	})
+	if len(st.GitFiles) != 1 || !st.GitFiles[0].Staged {
+		t.Fatalf("expected staged main.go, got %+v", st.GitFiles)
+	}
+	un := callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{
+		Op:   "unstage_file",
+		Path: "main.go",
+	})
+	if len(un.GitFiles) != 1 || un.GitFiles[0].Staged {
+		t.Fatalf("expected unstaged main.go, got %+v", un.GitFiles)
+	}
+	allStaged := callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{Op: "stage_all"})
+	if len(allStaged.GitFiles) != 1 || !allStaged.GitFiles[0].Staged {
+		t.Fatalf("expected stage_all to stage main.go, got %+v", allStaged.GitFiles)
+	}
+	committed := callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{
+		Op:      "commit",
+		Message: "update greeting",
+	})
+	if len(committed.GitFiles) != 0 {
+		t.Fatalf("expected clean working tree after commit, got %+v", committed.GitFiles)
+	}
+
+	// Clean gitFiles marshals as [] not null
+	cleanRaw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionGUIDiffSnapshot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cleanMap map[string]json.RawMessage
+	if err := json.Unmarshal(cleanRaw, &cleanMap); err != nil {
+		t.Fatal(err)
+	}
+	if string(cleanMap["gitFiles"]) != "[]" {
+		t.Fatalf("expected gitFiles:[], got %q", string(cleanMap["gitFiles"]))
+	}
+
+	// 5. Log includes changed files & commit_diff returns hunks with word spans
+	logResp := callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{Op: "log", Limit: 5})
+	if len(logResp.Commits) < 2 || len(logResp.Commits[0].Files) != 1 || logResp.Commits[0].Files[0].Path != "main.go" {
+		t.Fatalf("expected commit log with Files, got %+v", logResp.Commits)
+	}
+	cd := callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{
+		Op:     "commit_diff",
+		Hash:   logResp.Commits[0].Hash,
+		Path:   "main.go",
+		Status: "M",
+	})
+	if cd.CommitDiff == nil || len(cd.CommitDiff.Hunks) == 0 || cd.CommitDiff.Added == 0 {
+		t.Fatalf("expected commit_diff hunks with additions, got %+v", cd.CommitDiff)
+	}
+
+	// 6. Create, switch back, and delete branch
+	brCreate := callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{
+		Op:       "create_branch",
+		Branch:   "feat/ui-test",
+		SwitchTo: true,
+	})
+	if brCreate.Branch != "feat/ui-test" {
+		t.Fatalf("expected branch feat/ui-test, got %q", brCreate.Branch)
+	}
+	callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{
+		Op:     "switch_branch",
+		Branch: "main",
+	})
+	callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{
+		Op:     "delete_branch",
+		Branch: "feat/ui-test",
+	})
+	branches := callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{Op: "branches"})
+	for _, b := range branches.Branches {
+		if b.Name == "feat/ui-test" {
+			t.Fatal("expected feat/ui-test to be deleted")
+		}
+	}
+}
+
+func mustMarshalJSON(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
