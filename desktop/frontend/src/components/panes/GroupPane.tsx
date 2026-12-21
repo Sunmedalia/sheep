@@ -95,29 +95,28 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState<GroupMessageDTO[] | null>(null)
 
-  const storedDraft = useWorkbenchStore((s) => (selectedGroupId ? s.groupDrafts[selectedGroupId] : undefined))
+  const [hydratedGroupId, setHydratedGroupId] = useState<string>('')
   const [draft, setDraft] = useState('')
   const [replyToCode, setReplyToCode] = useState<string | null>(null)
   const [composerMode, setComposerMode] = useState<GroupComposerMode>('ask')
   const [selectedTargets, setSelectedTargets] = useState<string[]>([])
   const [sending, setSending] = useState(false)
-  const loadedDraftGroupRef = useRef<string>('')
+  const loadSeqRef = useRef(0)
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
     if (!selectedGroupId) return
-    if (loadedDraftGroupRef.current === selectedGroupId) return
-    loadedDraftGroupRef.current = selectedGroupId
     const next = useWorkbenchStore.getState().groupDrafts[selectedGroupId]
     setDraft(next?.draft ?? '')
     setReplyToCode(next?.replyToCode ?? null)
     setComposerMode(next?.mode ?? 'ask')
     setSelectedTargets(next?.targets ?? [])
-  }, [selectedGroupId, storedDraft])
+    setHydratedGroupId(selectedGroupId)
+  }, [selectedGroupId])
 
   useEffect(() => {
-    if (!selectedGroupId || loadedDraftGroupRef.current !== selectedGroupId) return
+    if (!selectedGroupId || hydratedGroupId !== selectedGroupId) return
     if (!draft && !replyToCode && composerMode === 'ask' && selectedTargets.length === 0) {
       clearGroupDraft(selectedGroupId)
     } else {
@@ -128,7 +127,7 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         targets: selectedTargets,
       })
     }
-  }, [selectedGroupId, draft, replyToCode, composerMode, selectedTargets, setGroupDraft, clearGroupDraft])
+  }, [selectedGroupId, hydratedGroupId, draft, replyToCode, composerMode, selectedTargets, setGroupDraft, clearGroupDraft])
 
   useEffect(() => {
     if (pane.groupId) setSelectedGroupId(pane.groupId)
@@ -156,12 +155,14 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const loadGroupState = useCallback(
     async (gId: string) => {
       if (!activeProjectId || !gId) return
+      const seq = ++loadSeqRef.current
       try {
         const [showRes, histRes, decRes] = await Promise.all([
           callRPC<GroupResponseDTO>(activeProjectId, 'mux.group', { op: 'group.show', group: gId }),
           callRPC<GroupResponseDTO>(activeProjectId, 'mux.group', { op: 'group.history', group: gId, limit: 80 }),
           callRPC<GroupResponseDTO>(activeProjectId, 'mux.group', { op: 'group.decisions', group: gId, limit: 30 }),
         ])
+        if (seq !== loadSeqRef.current) return
         setGroup(showRes.group || null)
         setMembers(showRes.members || [])
         setDispatches(showRes.dispatches || [])
@@ -252,8 +253,8 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     }
   }
 
-  const pinDecision = async (text: string, roundCode?: string) => {
-    if (!activeProjectId || !selectedGroupId || !text.trim()) return
+  const pinDecision = async (text: string, roundCode?: string): Promise<boolean> => {
+    if (!activeProjectId || !selectedGroupId || !text.trim()) return false
     try {
       await callRPC(activeProjectId, 'mux.group', {
         op: 'group.decision',
@@ -263,8 +264,10 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
       })
       await loadGroupState(selectedGroupId)
       toast('Pinned decision', 'success')
+      return true
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to pin decision', 'danger')
+      return false
     }
   }
 
@@ -310,12 +313,18 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     try {
       if (opts.mode === 'ask' && opts.body.trim().startsWith('/')) {
         const parsed = parseSlashShortcut(opts.body)
+        if (parsed.op === 'invalid') {
+          toast(parsed.error || 'Invalid command syntax', 'warning')
+          return
+        }
         if (parsed.op === 'decision' && parsed.body) {
-          await pinDecision(parsed.body)
+          const ok = await pinDecision(parsed.body)
+          if (!ok) return
         } else if (parsed.op === 'stop') {
           await stopDispatches(parsed.alias)
         } else if (parsed.op === 'clear') {
-          await handleClearHistory()
+          const cleared = await handleClearHistory()
+          if (!cleared) return
         } else if (parsed.op === 'compact') {
           await compactMembers(parsed.alias)
         } else if (parsed.op === 'discuss' && parsed.body) {
@@ -440,21 +449,23 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     }
   }
 
-  const handleClearHistory = async () => {
-    if (!activeProjectId || !selectedGroupId) return
+  const handleClearHistory = async (): Promise<boolean> => {
+    if (!activeProjectId || !selectedGroupId) return false
     const ok = await requestConfirm({
       title: `Clear history in #${group?.name || 'group'}?`,
       description: 'All messages will be cleared and member sessions will be reset.',
       confirmLabel: 'Clear History',
       tone: 'warning',
     })
-    if (!ok) return
+    if (!ok) return false
     try {
       await callRPC(activeProjectId, 'mux.group', { op: 'group.clear', group: selectedGroupId })
       await loadGroupState(selectedGroupId)
       toast('Cleared group history & reset panes', 'info')
+      return true
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to clear history', 'danger')
+      return false
     }
   }
 
@@ -470,7 +481,11 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         toast('Nothing to export', 'info')
         return
       }
-      await navigator.clipboard?.writeText(md)
+      if (!navigator.clipboard?.writeText) {
+        toast('Clipboard API unavailable', 'warning')
+        return
+      }
+      await navigator.clipboard.writeText(md)
       toast('Exported group transcript to clipboard', 'success')
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Export failed', 'danger')
@@ -499,7 +514,10 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     })
     if (!ok) return
     try {
-      await callRPC(activeProjectId, 'mux.group', { op: 'group.delete', group: selectedGroupId })
+      const deletedId = selectedGroupId
+      await callRPC(activeProjectId, 'mux.group', { op: 'group.delete', group: deletedId })
+      clearGroupDraft(deletedId)
+      void callRPC(activeProjectId, 'gui.group.set_pane', { target: pane.uid, groupId: '' }).catch(() => {})
       await refreshGroups()
       setSelectedGroupId('')
       setGroup(null)
@@ -787,7 +805,7 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
       onToggleTarget={toggleTargetChip}
       onLoadCandidates={loadCandidates}
       onAddMember={async ({ cand, alias, role, worktreeMode, privilegeMode }) => {
-        if (!activeProjectId || !selectedGroupId) return
+        if (!activeProjectId || !selectedGroupId) return false
         try {
           await callRPC(activeProjectId, 'mux.group', {
             op: 'group.add_member',
@@ -802,12 +820,14 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
           })
           await loadGroupState(selectedGroupId)
           toast(`Added @${alias}`, 'success')
+          return true
         } catch (err) {
           toast(err instanceof Error ? err.message : 'Failed to add member', 'danger')
+          return false
         }
       }}
       onUpdateMember={async (req) => {
-        if (!activeProjectId || !selectedGroupId) return
+        if (!activeProjectId || !selectedGroupId) return false
         try {
           await callRPC(activeProjectId, 'mux.group', {
             op: 'group.update_member',
@@ -816,8 +836,10 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
           })
           await loadGroupState(selectedGroupId)
           toast(`Updated @${req.newAlias || req.alias}`, 'success')
+          return true
         } catch (err) {
           toast(err instanceof Error ? err.message : 'Failed to update member', 'danger')
+          return false
         }
       }}
       onRemoveMember={(alias) => {
@@ -854,7 +876,9 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
       onPinDecision={(body) => pinDecision(body)}
       onUpdatePolicy={handleUpdatePolicy}
       onExportMarkdown={handleExportMarkdown}
-      onClearHistory={handleClearHistory}
+      onClearHistory={async () => {
+        await handleClearHistory()
+      }}
       onToggleArchive={handleToggleArchive}
       onDeleteGroup={handleDeleteGroup}
       onCopy={copyText}
@@ -901,6 +925,7 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                   if (isIMEComposing(e)) return
                   if (e.key === 'Enter') void handleSaveTopic()
                   else if (e.key === 'Escape') {
+                    e.preventDefault()
                     e.stopPropagation()
                     setEditingTopic(false)
                   }

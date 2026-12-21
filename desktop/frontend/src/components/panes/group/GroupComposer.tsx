@@ -77,7 +77,8 @@ export const GroupComposer: React.FC<GroupComposerProps> = ({
   const [chair, setChair] = useState('')
   const [summarizer, setSummarizer] = useState('')
   const [anonymous, setAnonymous] = useState(true)
-  const [mentionQuery, setMentionQuery] = useState<string | null>(null)
+  const [mentionRange, setMentionRange] = useState<{ start: number; end: number; query: string } | null>(null)
+  const mentionQuery = mentionRange?.query ?? null
   const [mentionFiles, setMentionFiles] = useState<string[]>([])
   const [mentionCursor, setMentionCursor] = useState(0)
   const [dragOver, setDragOver] = useState(false)
@@ -123,7 +124,11 @@ export const GroupComposer: React.FC<GroupComposerProps> = ({
             setMentionCursor(0)
           }
         })
-        .catch(() => setMentionFiles([]))
+        .catch(() => {
+          if (prevMentionQueryRef.current === mentionQuery) {
+            setMentionFiles([])
+          }
+        })
     }, 90)
     return () => window.clearTimeout(timer)
   }, [mentionQuery, projectId, workspaceId])
@@ -155,11 +160,22 @@ export const GroupComposer: React.FC<GroupComposerProps> = ({
   }, [mentionCursor])
 
   const acceptAutocomplete = (item: AutocompleteItem) => {
-    setDraft((prev) => prev.replace(/@([^\s@]*)$/, `@${item.value} `))
-    setMentionQuery(null)
+    const range = mentionRange
+    setDraft((prev) => {
+      if (!range) return prev
+      return `${prev.slice(0, range.start)}@${item.value} ${prev.slice(range.end)}`
+    })
+    const nextPos = (range?.start ?? 0) + item.value.length + 2
+    setMentionRange(null)
     setMentionFiles([])
     setMentionCursor(0)
-    textareaRef.current?.focus()
+    window.setTimeout(() => {
+      const el = textareaRef.current
+      if (el) {
+        el.focus()
+        el.setSelectionRange?.(nextPos, nextPos)
+      }
+    }, 0)
   }
 
   const toggleTarget = (alias: string) => {
@@ -435,9 +451,16 @@ export const GroupComposer: React.FC<GroupComposerProps> = ({
           value={draft}
           onChange={(e) => {
             const val = e.target.value
+            const cursor = e.target.selectionStart ?? val.length
             setDraft(val)
-            const m = /(?:^|\s)@([^\s@]*)$/.exec(val)
-            setMentionQuery(m ? m[1] : null)
+            const before = val.slice(0, cursor)
+            const m = /(?:^|\s)@([^\s@]*)$/.exec(before)
+            if (m) {
+              const token = m[1]
+              setMentionRange({ start: cursor - token.length - 1, end: cursor, query: token })
+            } else {
+              setMentionRange(null)
+            }
           }}
           onKeyDown={(e) => {
             if (isIMEComposing(e)) return
@@ -458,17 +481,19 @@ export const GroupComposer: React.FC<GroupComposerProps> = ({
                 return
               }
               if (e.key === 'Escape') {
+                e.preventDefault()
                 e.stopPropagation()
-                setMentionQuery(null)
+                setMentionRange(null)
                 return
               }
             }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               triggerSubmit()
-            } else if (e.key === 'Escape') {
+            } else if (e.key === 'Escape' && mentionRange) {
+              e.preventDefault()
               e.stopPropagation()
-              setMentionQuery(null)
+              setMentionRange(null)
             }
           }}
           rows={2}

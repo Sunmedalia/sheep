@@ -95,6 +95,20 @@ export function buildGroupRounds(
   }
 
   const rounds = Array.from(map.values()).sort((a, b) => a.roundSeq - b.roundSeq)
+  if (rounds.length === 0 && dispatches.length > 0) {
+    const first = dispatches[0]
+    return [
+      {
+        roundSeq: first.triggerMsgSeq || 0,
+        code: first.triggerMsgCode || 'live',
+        createdAt: first.createdAt || '',
+        rootPrompt: null,
+        responses: [],
+        decisions: [],
+        activeDispatches: [...dispatches],
+      },
+    ]
+  }
   const latestRound = rounds[rounds.length - 1]
 
   for (const d of dispatches) {
@@ -132,8 +146,10 @@ export interface ParsedSlashAction {
     | 'critique'
     | 'council'
     | 'summarize'
+    | 'invalid'
     | 'send'
   body?: string
+  error?: string
   alias?: string
   targets?: string[]
   reviewers?: string[]
@@ -142,8 +158,12 @@ export interface ParsedSlashAction {
 
 export function parseSlashShortcut(raw: string): ParsedSlashAction {
   const text = raw.trim()
+  if (text === '/decision') {
+    return { op: 'invalid', error: 'Usage: /decision <text>' }
+  }
   if (text.startsWith('/decision ')) {
-    return { op: 'decision', body: text.slice('/decision '.length).trim() }
+    const body = text.slice('/decision '.length).trim()
+    return body ? { op: 'decision', body } : { op: 'invalid', error: 'Usage: /decision <text>' }
   }
   if (text === '/stop' || text.startsWith('/stop ')) {
     const alias = text.slice('/stop'.length).trim().replace(/^@/, '')
@@ -156,8 +176,12 @@ export function parseSlashShortcut(raw: string): ParsedSlashAction {
     const alias = text.slice('/compact'.length).trim().replace(/^@/, '')
     return { op: 'compact', alias: alias || undefined }
   }
+  if (text === '/discuss') {
+    return { op: 'invalid', error: 'Usage: /discuss <topic>' }
+  }
   if (text.startsWith('/discuss ')) {
-    return { op: 'discuss', body: text.slice('/discuss '.length).trim() }
+    const body = text.slice('/discuss '.length).trim()
+    return body ? { op: 'discuss', body } : { op: 'invalid', error: 'Usage: /discuss <topic>' }
   }
   if (text === '/critique' || text.startsWith('/critique ')) {
     const rest = text.slice('/critique'.length).trim()
@@ -166,6 +190,9 @@ export function parseSlashShortcut(raw: string): ParsedSlashAction {
       .filter((t) => t.startsWith('@'))
       .map((t) => t.slice(1))
     return { op: 'critique', targets: targets.length > 0 ? targets : undefined }
+  }
+  if (text === '/council') {
+    return { op: 'invalid', error: 'Usage: /council [@a @b] [--chair @c] <prompt>' }
   }
   if (text.startsWith('/council ')) {
     const rest = text.slice('/council '.length).trim()
@@ -184,6 +211,7 @@ export function parseSlashShortcut(raw: string): ParsedSlashAction {
       }
     }
     const body = tokens.slice(promptIdx).join(' ').trim() || cleaned
+    if (!body) return { op: 'invalid', error: 'Usage: /council [@a @b] [--chair @c] <prompt>' }
     return {
       op: 'council',
       reviewers: reviewers.length > 0 ? reviewers : undefined,

@@ -53,7 +53,7 @@ export interface InboxThread {
 }
 
 export function isMessageUnread(msg: InboxMessageDTO): boolean {
-  return !msg.readBy?.human
+  return !msg.expired && !msg.readBy?.human
 }
 
 export function isMessageSuperseded(msg: InboxMessageDTO): boolean {

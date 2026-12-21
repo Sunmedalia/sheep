@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
   Archive,
   Check,
@@ -45,7 +45,7 @@ interface GroupInspectorProps {
     role: string
     worktreeMode: 'shared' | 'worktree'
     privilegeMode: string
-  }) => Promise<void>
+  }) => Promise<boolean>
   onUpdateMember: (req: {
     alias: string
     newAlias?: string
@@ -54,13 +54,13 @@ interface GroupInspectorProps {
     privilegeMode?: string
     worktreeMode?: string
     restart?: boolean
-  }) => Promise<void>
+  }) => Promise<boolean>
   onRemoveMember: (alias: string) => void
   onReopenMember: (alias: string) => void
   onJumpMember: (member: GroupMemberDTO) => void
   onStopMember: (alias: string) => void
   onCompactMember: (alias?: string) => void
-  onPinDecision: (body: string) => Promise<void>
+  onPinDecision: (body: string) => Promise<boolean>
   onUpdatePolicy: (patch: Partial<GroupPolicyDTO>) => Promise<void>
   onExportMarkdown: () => Promise<void>
   onClearHistory: () => Promise<void>
@@ -109,6 +109,26 @@ export const GroupInspector: React.FC<GroupInspectorProps> = ({
   const [editPrivVal, setEditPrivVal] = useState('full')
 
   const [decisionInput, setDecisionInput] = useState('')
+  const [hopsDraft, setHopsDraft] = useState(String(group?.policy?.maxAgentHops ?? 3))
+  const [parallelDraft, setParallelDraft] = useState(String(group?.policy?.maxParallelAgents ?? 3))
+  const [timeoutDraft, setTimeoutDraft] = useState(String(group?.policy?.replyTimeoutSec ?? 300))
+
+  useEffect(() => {
+    setHopsDraft(String(group?.policy?.maxAgentHops ?? 3))
+    setParallelDraft(String(group?.policy?.maxParallelAgents ?? 3))
+    setTimeoutDraft(String(group?.policy?.replyTimeoutSec ?? 300))
+  }, [group?.id, group?.policy?.maxAgentHops, group?.policy?.maxParallelAgents, group?.policy?.replyTimeoutSec])
+
+  const commitPolicyNumber = (field: 'maxAgentHops' | 'maxParallelAgents' | 'replyTimeoutSec', raw: string, min: number, max: number, fallback: number) => {
+    const parsed = Number(raw)
+    const val = Number.isFinite(parsed) && raw.trim() !== '' ? Math.max(min, Math.min(max, Math.round(parsed))) : fallback
+    if (field === 'maxAgentHops') setHopsDraft(String(val))
+    else if (field === 'maxParallelAgents') setParallelDraft(String(val))
+    else setTimeoutDraft(String(val))
+    if (group?.policy && group.policy[field] !== val) {
+      void onUpdatePolicy({ [field]: val })
+    }
+  }
 
   const groupedCandidates = useMemo(() => {
     const groups: Array<{ label: string; items: Array<{ cand: GroupCandidateDTO; idx: number }> }> = [
@@ -299,7 +319,8 @@ export const GroupInspector: React.FC<GroupInspectorProps> = ({
                           role: memberRole.trim(),
                           worktreeMode: memberWT,
                           privilegeMode: memberPriv,
-                        }).then(() => {
+                        }).then((ok) => {
+                          if (!ok) return
                           setAdding(false)
                           setMemberRole('')
                           setMemberAlias('')
@@ -469,7 +490,9 @@ export const GroupInspector: React.FC<GroupInspectorProps> = ({
                               role: editRoleVal.trim() || undefined,
                               clearRole: !editRoleVal.trim() && Boolean(m.role),
                               privilegeMode: m.agentId === 'codex' ? editPrivVal : undefined,
-                            }).then(() => setEditingAlias(null))
+                            }).then((ok) => {
+                              if (ok) setEditingAlias(null)
+                            })
                           }}
                           className="flex-1 h-6 rounded font-semibold cursor-pointer"
                           style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
@@ -499,7 +522,9 @@ export const GroupInspector: React.FC<GroupInspectorProps> = ({
               onSubmit={(e) => {
                 e.preventDefault()
                 if (!decisionInput.trim()) return
-                void onPinDecision(decisionInput.trim()).then(() => setDecisionInput(''))
+                void onPinDecision(decisionInput.trim()).then((ok) => {
+                  if (ok) setDecisionInput('')
+                })
               }}
               className="flex flex-col gap-1.5"
             >
@@ -615,8 +640,12 @@ export const GroupInspector: React.FC<GroupInspectorProps> = ({
                   type="number"
                   min={0}
                   max={10}
-                  value={policy.maxAgentHops}
-                  onChange={(e) => void onUpdatePolicy({ maxAgentHops: Math.max(0, Math.min(10, Number(e.target.value) || 0)) })}
+                  value={hopsDraft}
+                  onChange={(e) => setHopsDraft(e.target.value)}
+                  onBlur={() => commitPolicyNumber('maxAgentHops', hopsDraft, 0, 10, policy.maxAgentHops)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur()
+                  }}
                   className="h-7 px-2 rounded-[6px] font-mono-code outline-none"
                   style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
                 />
@@ -627,8 +656,12 @@ export const GroupInspector: React.FC<GroupInspectorProps> = ({
                   type="number"
                   min={1}
                   max={16}
-                  value={policy.maxParallelAgents ?? 3}
-                  onChange={(e) => void onUpdatePolicy({ maxParallelAgents: Math.max(1, Math.min(16, Number(e.target.value) || 1)) })}
+                  value={parallelDraft}
+                  onChange={(e) => setParallelDraft(e.target.value)}
+                  onBlur={() => commitPolicyNumber('maxParallelAgents', parallelDraft, 1, 16, policy.maxParallelAgents ?? 3)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur()
+                  }}
                   className="h-7 px-2 rounded-[6px] font-mono-code outline-none"
                   style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
                 />
@@ -639,8 +672,12 @@ export const GroupInspector: React.FC<GroupInspectorProps> = ({
                   type="number"
                   min={10}
                   max={3600}
-                  value={policy.replyTimeoutSec}
-                  onChange={(e) => void onUpdatePolicy({ replyTimeoutSec: Math.max(10, Math.min(3600, Number(e.target.value) || 300)) })}
+                  value={timeoutDraft}
+                  onChange={(e) => setTimeoutDraft(e.target.value)}
+                  onBlur={() => commitPolicyNumber('replyTimeoutSec', timeoutDraft, 10, 3600, policy.replyTimeoutSec)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur()
+                  }}
                   className="h-7 px-2 rounded-[6px] font-mono-code outline-none"
                   style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
                 />

@@ -31,6 +31,8 @@ func initTempGitRepo(t *testing.T) string {
 		}
 	}
 	run("init", "-b", "main")
+	run("config", "user.name", "Test")
+	run("config", "user.email", "test@example.com")
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc main() {\n\tprintln(\"hello\")\n}\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -197,6 +199,39 @@ func TestGUIPhase2GitWorkbenchOps(t *testing.T) {
 	allStaged := callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{Op: "stage_all"})
 	if len(allStaged.GitFiles) != 1 || !allStaged.GitFiles[0].Staged {
 		t.Fatalf("expected stage_all to stage main.go, got %+v", allStaged.GitFiles)
+	}
+	// Staged file_diff compares HEAD vs INDEX
+	stagedDiff := callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{
+		Op:     "file_diff",
+		Path:   "main.go",
+		Staged: true,
+	})
+	if stagedDiff.CommitDiff == nil || stagedDiff.CommitDiff.OldLabel != "HEAD" || stagedDiff.CommitDiff.NewLabel != "INDEX" || len(stagedDiff.CommitDiff.Hunks) == 0 {
+		t.Fatalf("expected staged file_diff HEAD->INDEX with hunks, got %+v", stagedDiff.CommitDiff)
+	}
+	// Reject invalid commit hashes in commit_diff
+	for _, badHash := range []string{"HEAD..main", "-p"} {
+		if _, err := mgr.HandleControlRPC(context.Background(), daemon.ActionGUIGit, mustMarshalJSON(t, daemon.GUIGitRequest{
+			Op:   "commit_diff",
+			Hash: badHash,
+			Path: "main.go",
+		})); err == nil {
+			t.Fatalf("expected invalid commit hash error for %q", badHash)
+		}
+	}
+	// Reject symlink escape in file_diff
+	outsideFile := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0644); err == nil {
+		linkPath := filepath.Join(dir, "escape_link.txt")
+		if err := os.Symlink(outsideFile, linkPath); err == nil {
+			if _, err := mgr.HandleControlRPC(context.Background(), daemon.ActionGUIGit, mustMarshalJSON(t, daemon.GUIGitRequest{
+				Op:   "file_diff",
+				Path: "escape_link.txt",
+			})); err == nil {
+				t.Fatal("expected symlink rejection in file_diff")
+			}
+			_ = os.Remove(linkPath)
+		}
 	}
 	committed := callTestRPC[daemon.GUIGitResponse](t, mgr, daemon.ActionGUIGit, daemon.GUIGitRequest{
 		Op:      "commit",

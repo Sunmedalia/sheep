@@ -464,6 +464,7 @@ export interface GUIDiffSnapshotResponse {
   workspaceId: number
   root: string
   branch?: string
+  upstream?: string
   ahead?: number
   behind?: number
   detached?: boolean

@@ -44,6 +44,13 @@ export const GitHistoryView: React.FC<GitHistoryViewProps> = ({
   const [diffDTO, setDiffDTO] = useState<GUIGitCommitDiffDTO | null>(null)
   const [loadingDiff, setLoadingDiff] = useState(false)
   const cacheRef = useRef<Map<string, GUIGitCommitDiffDTO>>(new Map())
+  const diffSeqRef = useRef(0)
+
+  useEffect(() => {
+    cacheRef.current.clear()
+    setDiffDTO(null)
+    setSelectedFile(null)
+  }, [projectId, workspaceId])
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase()
@@ -68,9 +75,13 @@ export const GitHistoryView: React.FC<GitHistoryViewProps> = ({
       const key = `${commit.hash}:${file.path}:${file.oldPath || ''}:${file.status}`
       const cached = cacheRef.current.get(key)
       if (cached) {
+        diffSeqRef.current++
+        setLoadingDiff(false)
         setDiffDTO(cached)
         return
       }
+      const seq = ++diffSeqRef.current
+      setDiffDTO(null)
       setLoadingDiff(true)
       try {
         const res = await callRPC<GUIGitResponse>(projectId, 'gui.git', {
@@ -81,6 +92,7 @@ export const GitHistoryView: React.FC<GitHistoryViewProps> = ({
           oldPath: file.oldPath || undefined,
           status: file.status,
         })
+        if (seq !== diffSeqRef.current) return
         if (res.commitDiff) {
           const norm: GUIGitCommitDiffDTO = {
             ...res.commitDiff,
@@ -90,9 +102,12 @@ export const GitHistoryView: React.FC<GitHistoryViewProps> = ({
           setDiffDTO(norm)
         }
       } catch (err) {
-        onToast(err instanceof Error ? err.message : 'Failed to load commit diff', 'danger')
+        if (seq === diffSeqRef.current) {
+          setDiffDTO(null)
+          onToast(err instanceof Error ? err.message : 'Failed to load commit diff', 'danger')
+        }
       } finally {
-        setLoadingDiff(false)
+        if (seq === diffSeqRef.current) setLoadingDiff(false)
       }
     },
     [projectId, workspaceId, onToast],
@@ -106,7 +121,13 @@ export const GitHistoryView: React.FC<GitHistoryViewProps> = ({
     }
     const files = selectedCommit.files || []
     const nextFile =
-      selectedFile && files.some((f) => f.path === selectedFile.path && f.status === selectedFile.status)
+      selectedFile &&
+      files.some(
+        (f) =>
+          f.path === selectedFile.path &&
+          (f.oldPath || '') === (selectedFile.oldPath || '') &&
+          f.status === selectedFile.status,
+      )
         ? selectedFile
         : files[0] || null
     if (nextFile && (nextFile !== selectedFile || diffDTO?.hash !== selectedCommit.hash)) {
@@ -244,12 +265,15 @@ export const GitHistoryView: React.FC<GitHistoryViewProps> = ({
                   {(selectedCommit.files || []).length > 0 && (
                     <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
                       {(selectedCommit.files || []).map((cf) => {
-                        const active = selectedFile?.path === cf.path && selectedFile?.status === cf.status
+                        const active =
+                          selectedFile?.path === cf.path &&
+                          (selectedFile?.oldPath || '') === (cf.oldPath || '') &&
+                          selectedFile?.status === cf.status
                         const badge = statusBadge({ status: cf.status })
                         const { name } = splitFilePath(cf.path)
                         return (
                           <button
-                            key={`${cf.status}:${cf.path}`}
+                            key={`${cf.status}:${cf.oldPath || ''}:${cf.path}`}
                             type="button"
                             onClick={() => {
                               setSelectedFile(cf)

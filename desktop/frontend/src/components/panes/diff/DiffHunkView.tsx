@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react'
 import type { GUIDiffHunkDTO } from '../../../api/types'
+import { isIMEComposing } from '../../../utils/ime'
 import type { ContextMenuItem } from '../../shared/ContextMenu'
 import { FileTypeIcon } from '../../shared/FileTypeIcon'
 import { WordDiffLine } from '../../shared/SyntaxLine'
@@ -86,6 +87,7 @@ export const DiffHunkView: React.FC<DiffHunkViewProps> = ({
   const hunkRefs = useRef<Array<HTMLDivElement | null>>([])
 
   useEffect(() => {
+    hunkRefs.current = []
     setCollapsedHunks(new Set())
     setCommentHunkIdx(null)
     setCommentText('')
@@ -244,21 +246,21 @@ export const DiffHunkView: React.FC<DiffHunkViewProps> = ({
         </div>
       ) : (
         <div className="p-2.5 flex flex-col gap-3">
-          {hunks.map((h) => {
+          {hunks.map((h, hi) => {
             const lStart = Math.max(1, h.currStartLine + 1)
             const lEnd = Math.max(lStart, h.currStartLine + h.currLineCount)
             const cite = lEnd > lStart ? `@${relPath}:L${lStart}-L${lEnd}` : `@${relPath}:L${lStart}`
-            const isCollapsed = collapsedHunks.has(h.index)
-            const isFocused = focusedHunkIdx === h.index
-            const isCommenting = commentHunkIdx === h.index
+            const isCollapsed = collapsedHunks.has(hi)
+            const isFocused = focusedHunkIdx === hi
+            const isCommenting = commentHunkIdx === hi
 
             return (
               <div
-                key={h.id || h.index}
+                key={h.id || `${hi}-${h.index}`}
                 ref={(el) => {
-                  hunkRefs.current[h.index] = el
+                  hunkRefs.current[hi] = el
                 }}
-                onClick={() => onFocusHunk?.(h.index)}
+                onClick={() => onFocusHunk?.(hi)}
                 className="rounded-[9px] overflow-hidden relative"
                 style={{
                   border: `1px solid ${isFocused ? 'var(--accent)' : 'var(--border)'}`,
@@ -295,7 +297,7 @@ export const DiffHunkView: React.FC<DiffHunkViewProps> = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation()
-                      toggleCollapse(h.index)
+                      toggleCollapse(hi)
                     }}
                     className="inline-flex items-center gap-1 min-w-0 text-left cursor-pointer"
                     style={{ color: 'var(--info)' }}
@@ -314,7 +316,7 @@ export const DiffHunkView: React.FC<DiffHunkViewProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation()
-                          setCommentHunkIdx(isCommenting ? null : h.index)
+                          setCommentHunkIdx(isCommenting ? null : hi)
                           setCommentText('')
                         }}
                         title="Add inline comment or ask Agent/Group about this hunk"
@@ -396,6 +398,9 @@ export const DiffHunkView: React.FC<DiffHunkViewProps> = ({
                         autoFocus
                         value={commentText}
                         onChange={(e) => setCommentText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && isIMEComposing(e)) e.preventDefault()
+                        }}
                         placeholder={`Review note for ${commentTarget === 'group' ? 'Group' : 'Agent'} (optional)...`}
                         className="flex-1 h-7 px-2 rounded-[6px] text-[11.5px] outline-none"
                         style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
@@ -459,12 +464,12 @@ export const DiffHunkView: React.FC<DiffHunkViewProps> = ({
                         </React.Fragment>
                       ))
                     ) : (
-                      <table className={`w-full border-collapse ${wrapLines ? 'table-fixed' : 'min-w-max'}`}>
+                      <table className={`w-full border-collapse ${wrapLines ? 'table-fixed' : 'min-w-full table-auto'}`}>
                         <colgroup>
                           <col className="w-10" />
-                          <col className={wrapLines ? 'w-[calc(50%-2.5rem)]' : undefined} />
+                          <col className={wrapLines ? 'w-[calc(50%-2.5rem)]' : 'w-1/2 min-w-[260px]'} />
                           <col className="w-10" />
-                          <col className={wrapLines ? 'w-[calc(50%-2.5rem)]' : undefined} />
+                          <col className={wrapLines ? 'w-[calc(50%-2.5rem)]' : 'w-1/2 min-w-[260px]'} />
                         </colgroup>
                         <tbody>
                           {h.rows.map((r, ri) => (

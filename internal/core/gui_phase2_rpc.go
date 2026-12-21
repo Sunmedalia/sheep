@@ -90,6 +90,79 @@ func validateGitRelPath(raw string) (string, error) {
 	return cleaned, nil
 }
 
+func validateGitCommitHash(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if len(s) < 4 || len(s) > 64 {
+		return "", errors.New("valid commit hash is required")
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return "", errors.New("invalid commit hash characters")
+		}
+	}
+	return s, nil
+}
+
+func readContainedWorkingFile(root, rel string, fs workspace.FileStore) (text string, binary bool, tooLarge bool, err error) {
+	cleanRoot := filepath.Clean(root)
+	realRoot, e := filepath.EvalSymlinks(cleanRoot)
+	if e != nil {
+		realRoot = cleanRoot
+	}
+	absPath := filepath.Join(cleanRoot, filepath.FromSlash(rel))
+	info, lErr := os.Lstat(absPath)
+	if lErr != nil {
+		if os.IsNotExist(lErr) {
+			return "", false, false, nil
+		}
+		return "", false, false, lErr
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", false, false, errors.New("symlinks are not supported in diff preview")
+	}
+	realParent, pErr := filepath.EvalSymlinks(filepath.Dir(absPath))
+	if pErr != nil {
+		if os.IsNotExist(pErr) {
+			return "", false, false, nil
+		}
+		return "", false, false, pErr
+	}
+	parentRel, relErr := filepath.Rel(realRoot, realParent)
+	if relErr != nil || parentRel == ".." || strings.HasPrefix(parentRel, ".."+string(os.PathSeparator)) {
+		return "", false, false, errors.New("path escapes repository root via symlink")
+	}
+	var data []byte
+	var exists bool
+	if bounded, ok := fs.(interface {
+		OpenDataBounded(string, int64) (string, []byte, bool, workspace.DiskState, error)
+	}); ok {
+		_, data, exists, _, err = bounded.OpenDataBounded(absPath, gitservice.MaxGutterBytes)
+		if errors.Is(err, workspace.ErrFileTooLarge) {
+			return "", false, true, nil
+		}
+	} else {
+		_, data, exists, _, err = fs.OpenData(absPath)
+	}
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, false, nil
+		}
+		return "", false, false, err
+	}
+	if !exists {
+		return "", false, false, nil
+	}
+	if len(data) > gitservice.MaxGutterBytes {
+		return "", false, true, nil
+	}
+	decoded, _, dErr := workspace.DecodeFile(data, "auto")
+	if dErr != nil {
+		return "", true, false, nil
+	}
+	return decoded, false, false, nil
+}
+
 func gitStatusFilesToDTO(files []gitservice.File) []daemon.GUIGitStatusFileDTO {
 	out := make([]daemon.GUIGitStatusFileDTO, 0, len(files))
 	for _, f := range files {
@@ -167,6 +240,7 @@ func (m *WorkspaceManager) buildGUIDiffSnapshot(ws *Workspace) daemon.GUIDiffSna
 	}
 	resp.Ahead = st.Ahead
 	resp.Behind = st.Behind
+	resp.Upstream = st.Upstream
 	resp.Detached = st.Detached
 	resp.Reloading = ws.Review.Reloading()
 	resp.GitFiles = gitStatusFilesToDTO(st.Files)
@@ -394,13 +468,16 @@ func (m *WorkspaceManager) guiGit(ctx context.Context, req daemon.GUIGitRequest)
 		if target == "" {
 			return daemon.GUIGitResponse{}, invalidControl("branch name is required")
 		}
-		if ws.Review != nil {
-			ws.Review.BeginRebase()
-		}
-		swErr := m.backend.GitSwitchBranch(gctx, ws.Root, target)
-		if ws.Review != nil {
-			_ = ws.Review.EndRebase(gctx, swErr == nil)
-		}
+		var swErr error
+		func() {
+			rebuild := false
+			if ws.Review != nil {
+				ws.Review.BeginRebase()
+				defer func() { _ = ws.Review.EndRebase(gctx, rebuild) }()
+			}
+			swErr = m.backend.GitSwitchBranch(gctx, ws.Root, target)
+			rebuild = swErr == nil
+		}()
 		if swErr != nil {
 			return daemon.GUIGitResponse{}, invalidControl(swErr.Error())
 		}
@@ -418,13 +495,16 @@ func (m *WorkspaceManager) guiGit(ctx context.Context, req daemon.GUIGitRequest)
 		if name == "" {
 			return daemon.GUIGitResponse{}, invalidControl("branch name is required")
 		}
-		if req.SwitchTo && ws.Review != nil {
-			ws.Review.BeginRebase()
-		}
-		cErr := m.backend.GitCreateBranch(gctx, ws.Root, name, strings.TrimSpace(req.From), req.SwitchTo, req.Track)
-		if req.SwitchTo && ws.Review != nil {
-			_ = ws.Review.EndRebase(gctx, cErr == nil)
-		}
+		var cErr error
+		func() {
+			rebuild := false
+			if req.SwitchTo && ws.Review != nil {
+				ws.Review.BeginRebase()
+				defer func() { _ = ws.Review.EndRebase(gctx, rebuild) }()
+			}
+			cErr = m.backend.GitCreateBranch(gctx, ws.Root, name, strings.TrimSpace(req.From), req.SwitchTo, req.Track)
+			rebuild = cErr == nil
+		}()
 		if cErr != nil {
 			return daemon.GUIGitResponse{}, invalidControl(cErr.Error())
 		}
@@ -455,13 +535,16 @@ func (m *WorkspaceManager) guiGit(ctx context.Context, req daemon.GUIGitRequest)
 		if ref == "" {
 			return daemon.GUIGitResponse{}, invalidControl("merge ref is required")
 		}
-		if ws.Review != nil {
-			ws.Review.BeginRebase()
-		}
-		mErr := m.backend.GitMergeBranch(gctx, ws.Root, ref)
-		if ws.Review != nil {
-			_ = ws.Review.EndRebase(gctx, true)
-		}
+		var mErr error
+		func() {
+			rebuild := false
+			if ws.Review != nil {
+				ws.Review.BeginRebase()
+				defer func() { _ = ws.Review.EndRebase(gctx, rebuild) }()
+			}
+			mErr = m.backend.GitMergeBranch(gctx, ws.Root, ref)
+			rebuild = mErr == nil || m.backend.GitMergeInProgress(gctx, ws.Root)
+		}()
 		if mErr != nil {
 			m.publishEvent(daemon.MuxEvent{Type: "diff.updated", WorkspaceID: ws.ID})
 			m.emitChange()
@@ -473,13 +556,16 @@ func (m *WorkspaceManager) guiGit(ctx context.Context, req daemon.GUIGitRequest)
 		return resp, nil
 
 	case "abort_merge":
-		if ws.Review != nil {
-			ws.Review.BeginRebase()
-		}
-		aErr := m.backend.GitAbortMerge(gctx, ws.Root)
-		if ws.Review != nil {
-			_ = ws.Review.EndRebase(gctx, true)
-		}
+		var aErr error
+		func() {
+			rebuild := false
+			if ws.Review != nil {
+				ws.Review.BeginRebase()
+				defer func() { _ = ws.Review.EndRebase(gctx, rebuild) }()
+			}
+			aErr = m.backend.GitAbortMerge(gctx, ws.Root)
+			rebuild = aErr == nil
+		}()
 		if aErr != nil {
 			return daemon.GUIGitResponse{}, invalidControl(aErr.Error())
 		}
@@ -493,7 +579,15 @@ func (m *WorkspaceManager) guiGit(ctx context.Context, req daemon.GUIGitRequest)
 		if vErr != nil {
 			return daemon.GUIGitResponse{}, invalidControl(vErr.Error())
 		}
-		gf := m.findGitStatusFile(gctx, ws.Root, rel, req.OldPath)
+		oldRel := ""
+		if strings.TrimSpace(req.OldPath) != "" {
+			var oe error
+			oldRel, oe = validateGitRelPath(req.OldPath)
+			if oe != nil {
+				return daemon.GUIGitResponse{}, invalidControl(oe.Error())
+			}
+		}
+		gf := m.findGitStatusFile(gctx, ws.Root, rel, oldRel)
 		if err := m.backend.GitStageFile(gctx, ws.Root, gf); err != nil {
 			return daemon.GUIGitResponse{}, invalidControl(err.Error())
 		}
@@ -509,7 +603,15 @@ func (m *WorkspaceManager) guiGit(ctx context.Context, req daemon.GUIGitRequest)
 		if vErr != nil {
 			return daemon.GUIGitResponse{}, invalidControl(vErr.Error())
 		}
-		gf := m.findGitStatusFile(gctx, ws.Root, rel, req.OldPath)
+		oldRel := ""
+		if strings.TrimSpace(req.OldPath) != "" {
+			var oe error
+			oldRel, oe = validateGitRelPath(req.OldPath)
+			if oe != nil {
+				return daemon.GUIGitResponse{}, invalidControl(oe.Error())
+			}
+		}
+		gf := m.findGitStatusFile(gctx, ws.Root, rel, oldRel)
 		if err := m.backend.GitUnstageFile(gctx, ws.Root, gf); err != nil {
 			return daemon.GUIGitResponse{}, invalidControl(err.Error())
 		}
@@ -551,13 +653,16 @@ func (m *WorkspaceManager) guiGit(ctx context.Context, req daemon.GUIGitRequest)
 				return daemon.GUIGitResponse{}, invalidControl(err.Error())
 			}
 		}
-		if ws.Review != nil {
-			ws.Review.BeginRebase()
-		}
-		commitErr := m.backend.GitCommit(gctx, ws.Root, req.Message, req.Amend)
-		if ws.Review != nil {
-			_ = ws.Review.EndRebase(gctx, commitErr == nil)
-		}
+		var commitErr error
+		func() {
+			rebuild := false
+			if ws.Review != nil {
+				ws.Review.BeginRebase()
+				defer func() { _ = ws.Review.EndRebase(gctx, rebuild) }()
+			}
+			commitErr = m.backend.GitCommit(gctx, ws.Root, req.Message, req.Amend)
+			rebuild = commitErr == nil
+		}()
 		if commitErr != nil {
 			return daemon.GUIGitResponse{}, invalidControl(commitErr.Error())
 		}
@@ -577,13 +682,17 @@ func (m *WorkspaceManager) guiGit(ctx context.Context, req daemon.GUIGitRequest)
 		return resp, nil
 
 	case "pull":
-		if ws.Review != nil {
-			ws.Review.BeginRebase()
-		}
-		out, pErr := m.backend.GitPull(gctx, ws.Root)
-		if ws.Review != nil {
-			_ = ws.Review.EndRebase(gctx, pErr == nil)
-		}
+		var out string
+		var pErr error
+		func() {
+			rebuild := false
+			if ws.Review != nil {
+				ws.Review.BeginRebase()
+				defer func() { _ = ws.Review.EndRebase(gctx, rebuild) }()
+			}
+			out, pErr = m.backend.GitPull(gctx, ws.Root)
+			rebuild = pErr == nil
+		}()
 		if pErr != nil {
 			return daemon.GUIGitResponse{}, invalidControl(pErr.Error())
 		}
@@ -611,7 +720,15 @@ func (m *WorkspaceManager) guiGit(ctx context.Context, req daemon.GUIGitRequest)
 		if limit > 200 {
 			limit = 200
 		}
-		revs, err := m.backend.GitLog(gctx, ws.Root, req.Path, limit)
+		logPath := ""
+		if strings.TrimSpace(req.Path) != "" {
+			var pErr error
+			logPath, pErr = validateGitRelPath(req.Path)
+			if pErr != nil {
+				return daemon.GUIGitResponse{}, invalidControl(pErr.Error())
+			}
+		}
+		revs, err := m.backend.GitLog(gctx, ws.Root, logPath, limit)
 		if err != nil {
 			return daemon.GUIGitResponse{}, invalidControl(err.Error())
 		}
@@ -642,9 +759,9 @@ func (m *WorkspaceManager) guiGit(ctx context.Context, req daemon.GUIGitRequest)
 		return resp, nil
 
 	case "commit_diff":
-		hash := strings.TrimSpace(req.Hash)
-		if hash == "" || strings.HasPrefix(hash, "-") {
-			return daemon.GUIGitResponse{}, invalidControl("valid commit hash is required")
+		hash, hErr := validateGitCommitHash(req.Hash)
+		if hErr != nil {
+			return daemon.GUIGitResponse{}, invalidControl(hErr.Error())
 		}
 		rel, vErr := validateGitRelPath(req.Path)
 		if vErr != nil {
@@ -691,14 +808,58 @@ func (m *WorkspaceManager) guiGit(ctx context.Context, req daemon.GUIGitRequest)
 		if vErr != nil {
 			return daemon.GUIGitResponse{}, invalidControl(vErr.Error())
 		}
+		oldRel := ""
+		if strings.TrimSpace(req.OldPath) != "" {
+			var oe error
+			oldRel, oe = validateGitRelPath(req.OldPath)
+			if oe != nil {
+				return daemon.GUIGitResponse{}, invalidControl(oe.Error())
+			}
+		}
+		gf := m.findGitStatusFile(gctx, ws.Root, rel, oldRel)
+		if req.Staged {
+			if gf.OldPath != "" {
+				if _, oe := validateGitRelPath(gf.OldPath); oe != nil {
+					return daemon.GUIGitResponse{}, invalidControl(oe.Error())
+				}
+			}
+			comp, cErr := gitservice.Compare(gctx, ws.Root, gf, true)
+			if cErr != nil {
+				return daemon.GUIGitResponse{}, invalidControl(cErr.Error())
+			}
+			dto := &daemon.GUIGitCommitDiffDTO{
+				Path:     rel,
+				OldPath:  gf.OldPath,
+				OldLabel: comp.OldLabel,
+				NewLabel: comp.NewLabel,
+				Binary:   comp.Binary,
+				Hunks:    make([]daemon.GUIDiffHunkDTO, 0),
+			}
+			if !comp.Binary {
+				diffRes := review.ComputeDiff(comp.Old, comp.New, review.DefaultContextLines)
+				dto.Added = diffRes.Added
+				dto.Removed = diffRes.Removed
+				dto.TooLarge = diffRes.TooLarge
+				dto.Hunks = reviewHunksToDTO(diffRes.Hunks)
+			}
+			resp.CommitDiff = dto
+			return resp, nil
+		}
 		st, stErr := m.backend.GitReadStatus(gctx, ws.Root)
 		if stErr != nil {
 			return daemon.GUIGitResponse{}, invalidControl(stErr.Error())
 		}
-		baseText, _, bErr := m.backend.GitReadReviewBase(gctx, ws.Root, rel, st.HasCommits)
+		basePath := rel
+		if gf.OldPath != "" {
+			if validatedOld, oe := validateGitRelPath(gf.OldPath); oe == nil {
+				basePath = validatedOld
+			}
+		}
+		baseText, _, bErr := m.backend.GitReadReviewBase(gctx, ws.Root, basePath, st.HasCommits)
 		if errors.Is(bErr, gitservice.ErrBaseNotText) {
 			resp.CommitDiff = &daemon.GUIGitCommitDiffDTO{
 				Path:     rel,
+				OldPath:  gf.OldPath,
 				OldLabel: "HEAD",
 				NewLabel: "WORKTREE",
 				Binary:   true,
@@ -709,30 +870,20 @@ func (m *WorkspaceManager) guiGit(ctx context.Context, req daemon.GUIGitRequest)
 		if bErr != nil {
 			return daemon.GUIGitResponse{}, invalidControl(bErr.Error())
 		}
-		absPath := filepath.Join(ws.Root, filepath.FromSlash(rel))
-		currText := ""
-		binary := false
-		_, data, exists, _, readErr := m.backend.FileStore().OpenData(absPath)
-		if readErr != nil && !os.IsNotExist(readErr) {
+		currText, binary, tooLarge, readErr := readContainedWorkingFile(ws.Root, rel, m.backend.FileStore())
+		if readErr != nil {
 			return daemon.GUIGitResponse{}, invalidControl(readErr.Error())
-		}
-		if exists {
-			if len(data) > gitservice.MaxGutterBytes {
-				binary = true
-			} else if decoded, _, dErr := workspace.DecodeFile(data, "auto"); dErr != nil {
-				binary = true
-			} else {
-				currText = decoded
-			}
 		}
 		dto := &daemon.GUIGitCommitDiffDTO{
 			Path:     rel,
+			OldPath:  gf.OldPath,
 			OldLabel: "HEAD",
 			NewLabel: "WORKTREE",
 			Binary:   binary,
+			TooLarge: tooLarge,
 			Hunks:    make([]daemon.GUIDiffHunkDTO, 0),
 		}
-		if !binary {
+		if !binary && !tooLarge {
 			diffRes := review.ComputeDiff(baseText, currText, review.DefaultContextLines)
 			dto.Added = diffRes.Added
 			dto.Removed = diffRes.Removed

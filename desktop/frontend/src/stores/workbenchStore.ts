@@ -1021,9 +1021,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         for (const ws of snap.workspaces) {
           for (const tab of ws.tabs) {
             for (const p of tab.panes) {
-              if (paneRef && p.ref === paneRef) {
-                await get().switchWorkspace(ws.id, tab.id, p.id)
-                return true
+              if (paneRef) {
+                if (p.ref === paneRef) {
+                  await get().switchWorkspace(ws.id, tab.id, p.id)
+                  return true
+                }
+                continue
               }
               if (paneId && p.id === paneId && (!workspaceId || ws.id === workspaceId)) {
                 await get().switchWorkspace(ws.id, tab.id, p.id)
@@ -1034,8 +1037,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         }
       }
       if (paneRef) {
-        await get().focusPane(paneRef)
-        return true
+        try {
+          await get().focusPane(paneRef)
+          return true
+        } catch {
+          return false
+        }
       }
       return false
     },

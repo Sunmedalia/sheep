@@ -518,6 +518,7 @@ type GUIDiffSnapshotResponse struct {
 	WorkspaceID     int                   `json:"workspaceId"`
 	Root            string                `json:"root"`
 	Branch          string                `json:"branch,omitempty"`
+	Upstream        string                `json:"upstream,omitempty"`
 	Ahead           int                   `json:"ahead,omitempty"`
 	Behind          int                   `json:"behind,omitempty"`
 	Detached        bool                  `json:"detached,omitempty"`

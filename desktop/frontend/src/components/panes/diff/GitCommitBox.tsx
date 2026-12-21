@@ -28,7 +28,7 @@ export const GitCommitBox: React.FC<GitCommitBoxProps> = ({
     e?.preventDefault()
     const trimmed = message.trim()
     if (!trimmed || committing) return
-    const needsStageAll = stagedCount === 0 && totalChanges > 0
+    const needsStageAll = !amend && stagedCount === 0 && totalChanges > 0
     const ok = await onCommit(trimmed, { amend, stageAll: needsStageAll })
     if (ok) {
       setMessage('')
@@ -36,14 +36,15 @@ export const GitCommitBox: React.FC<GitCommitBoxProps> = ({
     }
   }
 
-  const label =
-    stagedCount > 0
+  const label = amend
+    ? stagedCount > 0
+      ? `Amend Commit (${stagedCount} staged)`
+      : 'Amend Commit'
+    : stagedCount > 0
       ? `Commit Staged (${stagedCount})`
       : totalChanges > 0
         ? `Stage All & Commit (${totalChanges})`
-        : amend
-          ? 'Amend Commit'
-          : 'Nothing to Commit'
+        : 'Nothing to Commit'
 
   const disabled = committing || !message.trim() || (!amend && totalChanges === 0)
 

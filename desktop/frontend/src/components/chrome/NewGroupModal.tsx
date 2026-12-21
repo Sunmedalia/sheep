@@ -76,6 +76,7 @@ export const NewGroupModal: React.FC = () => {
         policyPatch: preset ? undefined : { dispatchMode: mode },
       })
       const createdId = res.group?.id
+      const failedMembers: string[] = []
       if (createdId && !preset && selectedCandKeys.size > 0) {
         const chosen = candidates.filter((c) => selectedCandKeys.has(candKey(c)))
         for (const cand of chosen) {
@@ -90,7 +91,7 @@ export const NewGroupModal: React.FC = () => {
               autoSuffixAlias: true,
             })
           } catch {
-            // continue adding remaining members
+            failedMembers.push(`@${cand.suggestedAlias}`)
           }
         }
       }
@@ -103,7 +104,11 @@ export const NewGroupModal: React.FC = () => {
       setPreset('')
       setSelectedCandKeys(new Set())
       setNewGroupModalOpen(false)
-      toast(`Created group #${res.group?.name || name}`, 'success')
+      if (failedMembers.length > 0) {
+        toast(`Created #${res.group?.name || name}, failed to add: ${failedMembers.join(', ')}`, 'warning')
+      } else {
+        toast(`Created group #${res.group?.name || name}`, 'success')
+      }
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to create group', 'danger')
     } finally {

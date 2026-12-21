@@ -191,4 +191,41 @@ describe('GroupPane & NewGroupModal', () => {
       expect(mockCallRPC).toHaveBeenCalledWith('local', 'mux.group', expect.objectContaining({ op: 'group.add_member', group: 'g_new', agentId: 'claude' }))
     })
   })
+
+  it('isolates drafts when switching between groups', async () => {
+    useWorkbenchStore.setState({
+      groupList: [
+        { id: 'g1', name: 'arch', policy: { dispatchMode: 'parallel', requireMention: true, allowAgentMentions: true, maxAgentHops: 4, replyTimeoutSec: 120 } },
+        { id: 'g2', name: 'ops', policy: { dispatchMode: 'parallel', requireMention: true, allowAgentMentions: true, maxAgentHops: 4, replyTimeoutSec: 120 } },
+      ],
+      groupDrafts: {},
+    })
+
+    render(
+      <GroupPane
+        pane={{
+          id: 4,
+          ref: 'w1:t1:p4',
+          uid: 'pn_grp',
+          workspaceId: 1,
+          tabId: 1,
+          kind: 'group',
+          groupId: 'g1',
+          title: 'Group',
+          active: true,
+        }}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('Looks clean')).toBeInTheDocument())
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Draft for g1' } })
+    expect(useWorkbenchStore.getState().groupDrafts.g1?.draft).toBe('Draft for g1')
+
+    // Switch to g2 — g1's draft must NOT leak into g2!
+    fireEvent.click(screen.getByRole('button', { name: 'Switch group' }))
+    fireEvent.click(await screen.findByRole('option', { name: /#ops/i }))
+    await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''))
+    expect(useWorkbenchStore.getState().groupDrafts.g1?.draft).toBe('Draft for g1')
+    expect(useWorkbenchStore.getState().groupDrafts.g2).toBeUndefined()
+  })
 })

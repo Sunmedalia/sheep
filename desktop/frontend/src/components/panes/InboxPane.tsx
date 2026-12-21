@@ -80,13 +80,16 @@ export const InboxPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const [allWorkspaces, setAllWorkspaces] = useState(true)
   const [search, setSearch] = useState('')
   const [selectedThreadId, setSelectedThreadId] = useState<number | null>(null)
+  const [pinnedUnreadId, setPinnedUnreadId] = useState<number | null>(null)
   const [composeOpen, setComposeOpen] = useState(false)
 
+  const loadSeqRef = useRef(0)
   const searchRef = useRef<HTMLInputElement>(null)
   const replyInputRef = useRef<HTMLTextAreaElement>(null)
 
   const loadMessages = useCallback(async () => {
     if (!activeProjectId) return
+    const seq = ++loadSeqRef.current
     setLoading(true)
     try {
       const res = await callRPC<MuxInboxResponseDTO>(activeProjectId, 'mux.inbox', {
@@ -96,11 +99,13 @@ export const InboxPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         reader: 'human',
         limit: 250,
       })
+      if (seq !== loadSeqRef.current) return
       setMessages(res.messages || [])
     } catch (err) {
+      if (seq !== loadSeqRef.current) return
       toast(err instanceof Error ? err.message : 'Failed to load inbox', 'danger')
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current) setLoading(false)
     }
   }, [activeProjectId, allWorkspaces, pane.workspaceId, toast])
 
@@ -124,7 +129,8 @@ export const InboxPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const filteredThreads = useMemo(() => {
     const q = search.trim().toLowerCase()
     return allThreads.filter((t) => {
-      if (!matchesInboxBucket(t, bucket)) return false
+      const keepPinned = bucket === 'unread' && pinnedUnreadId === t.id
+      if (!keepPinned && !matchesInboxBucket(t, bucket)) return false
       if (!q) return true
       return t.messages.some(
         (m) =>
@@ -136,7 +142,7 @@ export const InboxPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
           (m.filePath || '').toLowerCase().includes(q),
       )
     })
-  }, [allThreads, bucket, search])
+  }, [allThreads, bucket, pinnedUnreadId, search])
 
   const selectedThread = useMemo(
     () => filteredThreads.find((t) => t.id === selectedThreadId) || filteredThreads[0] || null,
@@ -176,11 +182,14 @@ export const InboxPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const selectThread = useCallback(
     (thread: InboxThread, autoMarkRead = true) => {
       setSelectedThreadId(thread.id)
+      if (bucket === 'unread') {
+        setPinnedUnreadId(thread.id)
+      }
       if (autoMarkRead && thread.unreadIds.length > 0) {
         void ackIds(thread.unreadIds, false)
       }
     },
-    [ackIds],
+    [ackIds, bucket],
   )
 
   const toggleThreadRead = useCallback(
@@ -376,7 +385,10 @@ export const InboxPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setBucket(b.id)}
+                  onClick={() => {
+                    setBucket(b.id)
+                    setPinnedUnreadId(null)
+                  }}
                   className={`dodo-segmented-item cursor-pointer ${active ? 'dodo-segmented-active' : ''}`}
                 >
                   <span>{b.label}</span>

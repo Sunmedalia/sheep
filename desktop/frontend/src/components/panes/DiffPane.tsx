@@ -130,26 +130,31 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
 
   const [branches, setBranches] = useState<GUIGitBranchDTO[]>([])
   const [commits, setCommits] = useState<GUIGitCommitDTO[]>([])
-  const loadedGitPathRef = useRef<string>('')
+  const diffLoadSeqRef = useRef(0)
+  const gitDiffSeqRef = useRef(0)
 
   const loadDiff = useCallback(
     async (refresh = false) => {
       if (!activeProjectId) return
+      const seq = ++diffLoadSeqRef.current
       setLoading(true)
       try {
         const res = await callRPC<GUIDiffSnapshotResponse>(activeProjectId, 'gui.diff.snapshot', {
           workspaceId: pane.workspaceId,
           refresh,
         })
+        if (seq !== diffLoadSeqRef.current) return
         const normalized = normalizeDiffSnapshot(res)
         setDiff(normalized)
         setSelectedReviewPath((prev) =>
           normalized.files.some((f) => f.absPath === prev) ? prev : normalized.files[0]?.absPath || '',
         )
       } catch (err) {
-        toast(err instanceof Error ? err.message : 'Failed to load diff', 'danger')
+        if (seq === diffLoadSeqRef.current) {
+          toast(err instanceof Error ? err.message : 'Failed to load diff', 'danger')
+        }
       } finally {
-        setLoading(false)
+        if (seq === diffLoadSeqRef.current) setLoading(false)
       }
     },
     [activeProjectId, pane.workspaceId, toast],
@@ -158,22 +163,30 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const loadGitFileDiff = useCallback(
     async (gf: GUIGitStatusFileDTO) => {
       if (!activeProjectId) return
-      loadedGitPathRef.current = gf.path
+      const seq = ++gitDiffSeqRef.current
+      setGitFileDiff(null)
       try {
         const res = await callRPC<GUIGitResponse>(activeProjectId, 'gui.git', {
           workspaceId: pane.workspaceId,
           op: 'file_diff',
           path: gf.path,
+          oldPath: gf.oldPath || undefined,
           staged: Boolean(gf.staged && !gf.unstaged),
         })
-        if (loadedGitPathRef.current === gf.path && res.commitDiff) {
+        if (seq !== gitDiffSeqRef.current) return
+        if (res.commitDiff) {
           setGitFileDiff({
             ...res.commitDiff,
             hunks: normalizeHunks(res.commitDiff.hunks),
           })
+        } else {
+          setGitFileDiff(null)
         }
       } catch (err) {
-        toast(err instanceof Error ? err.message : 'Failed to load file diff', 'danger')
+        if (seq === gitDiffSeqRef.current) {
+          setGitFileDiff(null)
+          toast(err instanceof Error ? err.message : 'Failed to load file diff', 'danger')
+        }
       }
     },
     [activeProjectId, pane.workspaceId, toast],
@@ -400,10 +413,13 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     if (!activeProjectId) return
     setSyncingOp(op)
     try {
+      const currentBr = branches.find((b) => b.current)
+      const hasUpstream = Boolean(diff?.upstream || currentBr?.upstream)
+      const shouldSetUpstream = op === 'push' && !hasUpstream && !diff?.detached
       const res = await callRPC<GUIGitResponse>(activeProjectId, 'gui.git', {
         workspaceId: pane.workspaceId,
         op,
-        setUpstream: op === 'push',
+        setUpstream: shouldSetUpstream,
       })
       toast(res.output || `${op} completed`, 'success')
       await Promise.all([loadDiff(true), loadBranches(), refreshSnapshot()])
@@ -904,11 +920,11 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                         </div>
                       )}
 
-                      {/* Ready to Stage / Accepted */}
+                      {/* Unstaged / Accepted Changes */}
                       {sections.unstagedOnlyFiles.length > 0 && (
                         <div className="flex flex-col gap-0.5">
                           <div className="px-1.5 py-0.5 text-[9.5px] uppercase tracking-wider font-semibold" style={{ color: 'var(--info)' }}>
-                            Ready to Commit ({sections.unstagedOnlyFiles.length})
+                            Unstaged Changes ({sections.unstagedOnlyFiles.length})
                           </div>
                           {sections.unstagedOnlyFiles.map((gf) => renderGitRow(gf, 'unstaged'))}
                         </div>

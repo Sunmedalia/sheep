@@ -210,4 +210,49 @@ describe('DiffPane Git Workbench', () => {
       )
     })
   })
+
+  it('does not auto-stage all files when amending a commit', async () => {
+    mockCallRPC.mockImplementation(async (_proj: string, action: string) => {
+      if (action === 'gui.diff.snapshot') {
+        return {
+          workspaceId: 1,
+          root: '/repo',
+          branch: 'main',
+          summary: { pendingFiles: 0, pendingHunks: 0, added: 0, removed: 0 },
+          issues: [],
+          files: [],
+          gitFiles: [{ path: 'unstaged.txt', index: ' ', worktree: 'M', unstaged: true, staged: false }],
+        }
+      }
+      return { ok: true, branches: [], commits: [], gitFiles: [] }
+    })
+
+    render(
+      <DiffPane
+        pane={{
+          id: 2,
+          ref: 'w1:t1:p2',
+          uid: 'pn_diff',
+          workspaceId: 1,
+          tabId: 1,
+          kind: 'diff',
+          title: 'Diff',
+          active: true,
+        }}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /stage all & commit \(1\)/i })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Amend commit' }))
+    fireEvent.change(screen.getByPlaceholderText(/commit message/i), { target: { value: 'fix: message only' } })
+    fireEvent.click(screen.getByRole('button', { name: /^amend commit$/i }))
+
+    await waitFor(() => {
+      expect(mockCallRPC).toHaveBeenCalledWith(
+        'local',
+        'gui.git',
+        expect.objectContaining({ op: 'commit', message: 'fix: message only', amend: true, stageAll: false }),
+      )
+    })
+  })
 })

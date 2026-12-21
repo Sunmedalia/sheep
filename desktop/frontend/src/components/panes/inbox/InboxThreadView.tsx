@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
@@ -72,12 +72,8 @@ export const InboxThreadView: React.FC<InboxThreadViewProps> = ({
   onOpenFile,
   onCiteFile,
 }) => {
-  const [replyBody, setReplyBody] = useState('')
+  const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({})
   const [sending, setSending] = useState(false)
-
-  useEffect(() => {
-    setReplyBody('')
-  }, [thread?.id])
 
   if (!thread) {
     return (
@@ -91,6 +87,11 @@ export const InboxThreadView: React.FC<InboxThreadViewProps> = ({
     )
   }
 
+  const replyBody = replyDrafts[thread.id] ?? ''
+  const setReplyBody = (val: string) => {
+    setReplyDrafts((prev) => ({ ...prev, [thread.id]: val }))
+  }
+
   const isUnread = thread.unreadIds.length > 0
   const replyTo = defaultReplyTarget(thread)
   const badgeColor = kindBadgeColor(thread.root.kind)
@@ -101,7 +102,11 @@ export const InboxThreadView: React.FC<InboxThreadViewProps> = ({
     setSending(true)
     try {
       await onSendReply(thread, replyTo, replyBody.trim())
-      setReplyBody('')
+      setReplyDrafts((prev) => {
+        const next = { ...prev }
+        delete next[thread.id]
+        return next
+      })
     } finally {
       setSending(false)
     }

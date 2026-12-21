@@ -178,4 +178,32 @@ describe('InboxPane', () => {
       )
     })
   })
+
+  it('keeps the selected thread visible in the Unread bucket after auto-marking read', async () => {
+    render(
+      <InboxPane
+        pane={{
+          id: 5,
+          ref: 'w1:t1:p5',
+          uid: 'pn_inbox',
+          workspaceId: 1,
+          tabId: 1,
+          kind: 'inbox',
+          title: 'Inbox',
+          active: true,
+        }}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getAllByText('Auth refactor ready').length).toBeGreaterThan(0))
+    fireEvent.click(screen.getByRole('tab', { name: /unread/i }))
+    fireEvent.click(screen.getAllByText('Auth refactor ready')[0])
+
+    await waitFor(() => {
+      expect(mockCallRPC).toHaveBeenCalledWith('local', 'mux.inbox', expect.objectContaining({ action: 'ack', reader: 'human', ids: [1] }))
+    })
+    // Still visible and readable (did not vanish to empty state)
+    expect(screen.getAllByText('Auth refactor ready').length).toBeGreaterThan(0)
+    expect(screen.getByText('All tests passed.')).toBeInTheDocument()
+  })
 })

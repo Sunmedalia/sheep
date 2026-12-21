@@ -218,18 +218,28 @@ export const Sidebar: React.FC = () => {
   // Sidebar Files Explorer state
   const [fileTree, setFileTree] = useState<GUIFilesTreeResponse | null>(null)
   const [loadingFiles, setLoadingFiles] = useState(false)
+  const filesReqSeqRef = useRef(0)
 
   // Sidebar Changes (Diff) state
   const [diffSnap, setDiffSnap] = useState<GUIDiffSnapshotResponse | null>(null)
   const [loadingDiff, setLoadingDiff] = useState(false)
+  const changesReqSeqRef = useRef(0)
 
   const activeWS = snapshot?.workspaces.find((w) => w.active) || snapshot?.workspaces[0]
   const activeWSID = activeWS?.id
   const activeWSRoot = activeWS?.root
 
+  useEffect(() => {
+    filesReqSeqRef.current++
+    changesReqSeqRef.current++
+    setFileTree(null)
+    setDiffSnap(null)
+  }, [activeWSID])
+
   const loadFiles = useCallback(
     async (opts?: { togglePath?: string; refresh?: boolean; filterText?: string }) => {
       if (!activeProjectId || !activeWSID) return
+      const seq = ++filesReqSeqRef.current
       setLoadingFiles(true)
       try {
         const res = await callRPC<GUIFilesTreeResponse>(activeProjectId, 'gui.files.tree', {
@@ -238,11 +248,12 @@ export const Sidebar: React.FC = () => {
           togglePath: opts?.togglePath,
           refresh: opts?.refresh,
         })
+        if (seq !== filesReqSeqRef.current) return
         setFileTree({ ...res, rows: res.rows || [] })
       } catch {
         // workspace may be closing
       } finally {
-        setLoadingFiles(false)
+        if (seq === filesReqSeqRef.current) setLoadingFiles(false)
       }
     },
     [activeProjectId, activeWSID, panelFilter, sidebarMode],
@@ -251,17 +262,19 @@ export const Sidebar: React.FC = () => {
   const loadChanges = useCallback(
     async (refresh = false) => {
       if (!activeProjectId || !activeWSID) return
+      const seq = ++changesReqSeqRef.current
       setLoadingDiff(true)
       try {
         const res = await callRPC<GUIDiffSnapshotResponse>(activeProjectId, 'gui.diff.snapshot', {
           workspaceId: activeWSID,
           refresh,
         })
+        if (seq !== changesReqSeqRef.current) return
         setDiffSnap({ ...res, files: res.files || [], issues: res.issues || [], gitFiles: res.gitFiles || [] })
       } catch {
         // ignore transient errors
       } finally {
-        setLoadingDiff(false)
+        if (seq === changesReqSeqRef.current) setLoadingDiff(false)
       }
     },
     [activeProjectId, activeWSID],
@@ -345,13 +358,6 @@ export const Sidebar: React.FC = () => {
         w.tabs.some((t) => t.panes.some((p) => p.title.toLowerCase().includes(q))),
     )
   }, [snapshot?.workspaces, sidebarMode, panelFilter])
-
-  const filteredDiffFiles = useMemo(() => {
-    const list = diffSnap?.files || []
-    const q = sidebarMode === 'changes' ? panelFilter.trim().toLowerCase() : ''
-    if (!q) return list
-    return list.filter((f) => f.relPath.toLowerCase().includes(q))
-  }, [diffSnap?.files, sidebarMode, panelFilter])
 
   if (zenMode) return null
 
@@ -1280,60 +1286,63 @@ export const Sidebar: React.FC = () => {
             )}
 
             {sidebarMode === 'changes' && (() => {
+              const currentSnap = diffSnap && diffSnap.workspaceId === activeWSID ? diffSnap : null
               const q = panelFilter.trim().toLowerCase()
-              const gitFiles = (diffSnap?.gitFiles || []).filter((f) => !q || f.path.toLowerCase().includes(q))
-              const reviewSet = new Set(filteredDiffFiles.map((f) => f.relPath))
+              const wsReviewFiles = currentSnap?.files || []
+              const filteredWsReview = q ? wsReviewFiles.filter((f) => f.relPath.toLowerCase().includes(q)) : wsReviewFiles
+              const gitFiles = (currentSnap?.gitFiles || []).filter((f) => !q || f.path.toLowerCase().includes(q))
+              const reviewSet = new Set(wsReviewFiles.map((f) => f.relPath))
               const stagedGitFiles = gitFiles.filter((f) => f.staged)
               const unstagedOnlyGitFiles = gitFiles.filter((f) => (f.unstaged || f.untracked || f.conflicted) && !reviewSet.has(f.path))
-              const hasAny = filteredDiffFiles.length > 0 || stagedGitFiles.length > 0 || unstagedOnlyGitFiles.length > 0
+              const hasAny = filteredWsReview.length > 0 || stagedGitFiles.length > 0 || unstagedOnlyGitFiles.length > 0
               return (
                 <div className="flex flex-col gap-1.5">
-                  {diffSnap?.branch && (
+                  {currentSnap?.branch && (
                     <div className="px-2 py-1 rounded-[7px] flex items-center justify-between text-[11px] font-mono-code" style={{ background: 'var(--sidebar-surface)', color: 'var(--sidebar-muted)' }}>
                       <span className="inline-flex items-center gap-1 truncate">
                         <GitBranch size={11} style={{ color: 'var(--sidebar-accent)' }} />
-                        <span className="truncate">{diffSnap.branch}</span>
+                        <span className="truncate">{currentSnap.branch}</span>
                       </span>
                       <span className="shrink-0">
-                        {diffSnap.ahead ? <span style={{ color: 'var(--success)' }}>↑{diffSnap.ahead} </span> : null}
-                        {diffSnap.behind ? <span style={{ color: 'var(--warning)' }}>↓{diffSnap.behind}</span> : null}
+                        {currentSnap.ahead ? <span style={{ color: 'var(--success)' }}>↑{currentSnap.ahead} </span> : null}
+                        {currentSnap.behind ? <span style={{ color: 'var(--warning)' }}>↓{currentSnap.behind}</span> : null}
                       </span>
                     </div>
                   )}
 
                   {!hasAny ? (
                     <div className="p-3 text-[12px]" style={{ color: 'var(--sidebar-muted)' }}>
-                      {loadingDiff ? 'Checking diff...' : 'Working tree clean.'}
+                      {loadingDiff || !currentSnap ? 'Checking diff...' : 'Working tree clean.'}
                     </div>
                   ) : (
                     <>
                       <div className="flex items-center gap-1 px-0.5">
-                        {filteredDiffFiles.length > 0 && (
+                        {!q && wsReviewFiles.length > 0 && (
                           <button
                             type="button"
                             onClick={() => void runSidebarDiffOp('accept_all')}
                             className="flex-1 h-6 rounded-[6px] text-[10.5px] font-semibold cursor-pointer"
                             style={{ background: 'color-mix(in srgb, var(--success) 20%, transparent)', color: 'var(--success)' }}
                           >
-                            Accept All ({filteredDiffFiles.length})
+                            Accept All ({wsReviewFiles.length})
                           </button>
                         )}
                         <button
                           type="button"
-                          onClick={() => void togglePaneKind('diff')}
-                          className={`${filteredDiffFiles.length > 0 ? '' : 'flex-1 '}h-6 px-2.5 rounded-[6px] text-[10.5px] font-medium hover:bg-[var(--sidebar-active)] cursor-pointer`}
+                          onClick={() => void focusOrOpenPaneKind('diff')}
+                          className={`${!q && wsReviewFiles.length > 0 ? '' : 'flex-1 '}h-6 px-2.5 rounded-[6px] text-[10.5px] font-medium hover:bg-[var(--sidebar-active)] cursor-pointer`}
                           style={{ background: 'var(--sidebar-surface)', color: 'var(--sidebar-fg)' }}
                         >
                           Open Workbench
                         </button>
                       </div>
 
-                      {filteredDiffFiles.length > 0 && (
+                      {filteredWsReview.length > 0 && (
                         <div className="flex flex-col gap-0.5">
                           <div className="px-2 pt-0.5 text-[9.5px] uppercase tracking-wider font-semibold" style={{ color: 'var(--sidebar-muted)' }}>
-                            Pending Review ({filteredDiffFiles.length})
+                            Pending Review ({filteredWsReview.length})
                           </div>
-                          {filteredDiffFiles.map((f) => {
+                          {filteredWsReview.map((f) => {
                             const badge = statusBadge({ baseExists: f.baseExists, currExists: f.currExists })
                             const { dir, name } = splitFilePath(f.relPath)
                             const isStagedOnly = Boolean(f.gitStaged && !f.gitUnstaged)
@@ -1393,7 +1402,7 @@ export const Sidebar: React.FC = () => {
                             return (
                               <div
                                 key={`st:${gf.path}`}
-                                onClick={() => void togglePaneKind('diff')}
+                                onClick={() => void focusOrOpenPaneKind('diff')}
                                 className="group/srow w-full px-2 py-1 rounded-[7px] flex items-center justify-between gap-1.5 hover:bg-[var(--sidebar-active)] cursor-pointer"
                                 title={gf.path}
                               >
@@ -1428,7 +1437,7 @@ export const Sidebar: React.FC = () => {
                       {unstagedOnlyGitFiles.length > 0 && (
                         <div className="flex flex-col gap-0.5 pt-1">
                           <div className="px-2 text-[9.5px] uppercase tracking-wider font-semibold" style={{ color: 'var(--sidebar-accent)' }}>
-                            Ready to Commit ({unstagedOnlyGitFiles.length})
+                            Unstaged Changes ({unstagedOnlyGitFiles.length})
                           </div>
                           {unstagedOnlyGitFiles.map((gf) => {
                             const badge = statusBadge(gf)
@@ -1436,7 +1445,7 @@ export const Sidebar: React.FC = () => {
                             return (
                               <div
                                 key={`un:${gf.path}`}
-                                onClick={() => void togglePaneKind('diff')}
+                                onClick={() => void focusOrOpenPaneKind('diff')}
                                 className="group/srow w-full px-2 py-1 rounded-[7px] flex items-center justify-between gap-1.5 hover:bg-[var(--sidebar-active)] cursor-pointer"
                                 title={gf.path}
                               >
@@ -1520,13 +1529,17 @@ export const Sidebar: React.FC = () => {
                                 op: 'group.export',
                                 group: g.id,
                               })
-                                .then((res) => {
-                                  if (res.markdown) {
-                                    void navigator.clipboard?.writeText(res.markdown)
-                                    toast(`Exported #${g.name} to clipboard`, 'success')
-                                  } else {
+                                .then(async (res) => {
+                                  if (!res.markdown) {
                                     toast('Nothing to export', 'info')
+                                    return
                                   }
+                                  if (!navigator.clipboard?.writeText) {
+                                    toast('Clipboard API unavailable', 'warning')
+                                    return
+                                  }
+                                  await navigator.clipboard.writeText(res.markdown)
+                                  toast(`Exported #${g.name} to clipboard`, 'success')
                                 })
                                 .catch((err) => toast(err instanceof Error ? err.message : 'Export failed', 'danger'))
                             },
