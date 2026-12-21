@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { Check, Copy, Play } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../../stores/workbenchStore'
 
 const RUNNABLE_LANGS = new Set([
@@ -12,7 +13,11 @@ interface CodeBlockProps {
 }
 
 export const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
-  const { runCommandInTerminal, openContextMenu, toast } = useWorkbenchStore()
+  const { runCommandInTerminal, openContextMenu, toast } = useWorkbenchStore(useShallow((s) => ({
+    runCommandInTerminal: s.runCommandInTerminal,
+    openContextMenu: s.openContextMenu,
+    toast: s.toast,
+  })))
   const [copied, setCopied] = useState(false)
 
   const normLang = (language || '').toLowerCase().trim()

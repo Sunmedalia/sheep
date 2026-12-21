@@ -44,7 +44,7 @@ exec sleep 30
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	m := NewWorkspaceManager(ManagerOptions{Root: root, Config: config.Default(), InboxPath: filepath.Join(t.TempDir(), "inbox", "test.jsonl")})
 	defer m.Close()
-	m.SetUIAttached(attached)
+	_ = attached
 	found, err := m.backend.ToolResolver().Resolve(toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: "codex"}, DisallowBatch: true})
 	if err != nil || found.Path != filepath.Join(bin, "codex") {
 		t.Fatalf("expected fake executable: %s %v", found.Path, err)
@@ -124,7 +124,7 @@ exec -a codex /bin/cat > received
 `), 0755); err != nil {
 		t.Fatal(err)
 	}
-	p, _ := m.NewProgramTabIn(m.ActiveWorkspace().ID, program, "codex", false)
+	p, _ := m.newTabIn(m.ActiveWorkspace().ID, PaneTerminal, false, terminalSpawnOpts{program: program, Title: "codex"})
 	if p == nil {
 		t.Fatal("no pane")
 	}
@@ -194,12 +194,10 @@ func TestWorkerWakeIgnoresPassiveActivityAfterIdleAndProtectsDraft(t *testing.T)
 	sess.Paste("previous")
 	sess.Key(uv.Key{Code: uv.KeyEnter})
 	sess.ResetAutonomousOutput()
-	sess.Focus()
-	sess.Mouse(uv.MouseClickEvent{X: 2, Y: 1, Button: uv.MouseLeft})
 	if err := sess.Resize(90, 25); err != nil {
 		t.Fatal(err)
 	}
-	sess.Blur()
+	sess.NoteInteraction()
 	if !sess.LastInteractionAt().After(sess.LastSubmitAt()) {
 		t.Fatal("expected passive UI interaction after idle reset")
 	}

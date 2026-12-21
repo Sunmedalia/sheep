@@ -172,6 +172,7 @@ export interface GUISnapshotResponse {
   activeTabId: number
   activePaneId: number
   activeTheme?: string
+  terminalScrollback?: number
   workspaces: GUIWorkspaceInfo[]
   groups: GUIGroupSummary[]
   permissions: GUIPermissionEntry[]
@@ -363,7 +364,7 @@ export interface MuxEvent {
   text?: string
 }
 
-// --- Phase 2: Diff Review & Git Workbench ---
+// --- Diff Review & Git Workbench ---
 
 export interface GUIDiffSummaryDTO {
   pendingFiles: number
@@ -463,7 +464,7 @@ export interface GUIGitResponse {
   commits: GUIGitCommitDTO[]
 }
 
-// --- Phase 2: Files Viewer & Quick Open ---
+// --- Files Viewer & Quick Open ---
 
 export interface GUIFilesTreeRowDTO {
   path: string
@@ -503,7 +504,7 @@ export interface GUIFilesSearchResponse {
   files: string[]
 }
 
-// --- Phase 2: Group Chat & Council ---
+// --- Group Chat & Council ---
 
 export interface GroupPolicyDTO {
   dispatchMode: string
@@ -636,7 +637,7 @@ export interface GroupResponseDTO {
   compactedMembers?: number
 }
 
-// --- Phase 3: Inbox ---
+// --- Inbox ---
 
 export interface InboxMessageDTO {
   id: number
@@ -674,7 +675,7 @@ export interface MuxInboxResponseDTO {
   warning?: string
 }
 
-// --- Phase 3: Orchestration Tasks / Runs / DAG / Gates ---
+// --- Orchestration Tasks / Runs / DAG / Gates ---
 
 export interface OrchResultDTO {
   status: string
@@ -757,7 +758,7 @@ export interface OrchResponseDTO {
   output?: string
 }
 
-// --- Phase 3: Settings, Providers, Models & External Hooks ---
+// --- Settings, Providers, Models & External Hooks ---
 
 export interface GUIModelConfigDTO {
   id: string
@@ -872,7 +873,7 @@ export interface GUIHookActionResponse {
   testResult?: GUIHookTestResult
 }
 
-// --- Phase 4: Scripts, Agent Sessions/Rewind/Slash, MCP, Skills, Native Hooks, PS & Workflows ---
+// --- Scripts, Agent Sessions/Rewind/Slash, MCP, Skills, Native Hooks, PS & Workflows ---
 
 export interface GUIAvailableAgentDTO {
   id: string
@@ -916,11 +917,6 @@ export interface GUIRewindPointDTO {
 
 export interface GUIAgentRewindsResponse {
   points: GUIRewindPointDTO[]
-}
-
-export interface GUIAgentRewindResponse {
-  ok: boolean
-  message?: string
 }
 
 export interface GUIMCPServerDTO {

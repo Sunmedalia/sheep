@@ -1,16 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { FileCode2, Search } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { callRPC } from '../../api/client'
 import type { GUIFilesSearchResponse } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 
 export const QuickOpenModal: React.FC = () => {
   const { quickOpenModalOpen, setQuickOpenModalOpen, activeProjectId, openFileInPane } =
-    useWorkbenchStore()
+    useWorkbenchStore(
+      useShallow((s) => ({
+        quickOpenModalOpen: s.quickOpenModalOpen,
+        setQuickOpenModalOpen: s.setQuickOpenModalOpen,
+        activeProjectId: s.activeProjectId,
+        openFileInPane: s.openFileInPane,
+      })),
+    )
   const [query, setQuery] = useState('')
   const [files, setFiles] = useState<string[]>([])
   const [cursor, setCursor] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
+  const reqSeqRef = useRef(0)
 
   useEffect(() => {
     if (!quickOpenModalOpen) return
@@ -21,16 +30,21 @@ export const QuickOpenModal: React.FC = () => {
 
   useEffect(() => {
     if (!quickOpenModalOpen || !activeProjectId) return
+    const seq = ++reqSeqRef.current
     const timer = window.setTimeout(() => {
       void callRPC<GUIFilesSearchResponse>(activeProjectId, 'gui.files.search', {
         query,
         limit: 50,
       })
         .then((res) => {
+          if (seq !== reqSeqRef.current) return
           setFiles(res.files || [])
           setCursor(0)
         })
-        .catch(() => setFiles([]))
+        .catch(() => {
+          if (seq !== reqSeqRef.current) return
+          setFiles([])
+        })
     }, 80)
     return () => window.clearTimeout(timer)
   }, [quickOpenModalOpen, activeProjectId, query])

@@ -127,23 +127,23 @@ type GUIGroupSummary struct {
 
 // GUIPermissionEntry represents one unified blocked/approval request (Native, Hook, or Screen).
 type GUIPermissionEntry struct {
-	ID          string                 `json:"id"`
-	WorkspaceID int                    `json:"workspaceId"`
-	TabID       int                    `json:"tabId"`
-	PaneID      int                    `json:"paneId"`
-	PaneRef     string                 `json:"paneRef"`
-	PaneUID     string                 `json:"paneUid"`
-	Source      string                 `json:"source"` // "native" | "hook" | "screen"
-	Kind        string                 `json:"kind,omitempty"`
-	AgentName   string                 `json:"agentName"`
-	ToolName    string                 `json:"toolName,omitempty"`
-	Title       string                 `json:"title"`
-	Detail      string                 `json:"detail,omitempty"`
-	FullDetail  string                 `json:"fullDetail,omitempty"`
-	Risk        string                 `json:"risk,omitempty"`
-	CanAlways   bool                   `json:"canAlways,omitempty"`
-	Options     []GUIPermissionOption  `json:"options,omitempty"`
-	CreatedAtMs int64                  `json:"createdAtMs,omitempty"`
+	ID          string                `json:"id"`
+	WorkspaceID int                   `json:"workspaceId"`
+	TabID       int                   `json:"tabId"`
+	PaneID      int                   `json:"paneId"`
+	PaneRef     string                `json:"paneRef"`
+	PaneUID     string                `json:"paneUid"`
+	Source      string                `json:"source"` // "native" | "hook" | "screen"
+	Kind        string                `json:"kind,omitempty"`
+	AgentName   string                `json:"agentName"`
+	ToolName    string                `json:"toolName,omitempty"`
+	Title       string                `json:"title"`
+	Detail      string                `json:"detail,omitempty"`
+	FullDetail  string                `json:"fullDetail,omitempty"`
+	Risk        string                `json:"risk,omitempty"`
+	CanAlways   bool                  `json:"canAlways,omitempty"`
+	Options     []GUIPermissionOption `json:"options,omitempty"`
+	CreatedAtMs int64                 `json:"createdAtMs,omitempty"`
 }
 
 // GUIPermissionOption describes one resolution action for a permission request.
@@ -163,20 +163,21 @@ type GUILaunchTool struct {
 
 // GUISnapshotResponse is the full structural snapshot served to Dodo GUI.
 type GUISnapshotResponse struct {
-	DaemonID          string               `json:"daemonId,omitempty"`
-	Root              string               `json:"root"`
-	Version           string               `json:"version,omitempty"`
-	EventSeq          uint64               `json:"eventSeq"`
-	ActiveWorkspaceID int                  `json:"activeWorkspaceId"`
-	ActiveTabID       int                  `json:"activeTabId"`
-	ActivePaneID      int                  `json:"activePaneId"`
-	ActiveTheme       string               `json:"activeTheme,omitempty"`
-	Workspaces        []GUIWorkspaceInfo   `json:"workspaces"`
-	Groups            []GUIGroupSummary    `json:"groups"`
-	Permissions       []GUIPermissionEntry `json:"permissions"`
-	Ports             []MuxPortInfo        `json:"ports"`
-	LaunchTools       []GUILaunchTool      `json:"launchTools"`
-	UnreadInbox       int                  `json:"unreadInbox,omitempty"`
+	DaemonID           string               `json:"daemonId,omitempty"`
+	Root               string               `json:"root"`
+	Version            string               `json:"version,omitempty"`
+	EventSeq           uint64               `json:"eventSeq"`
+	ActiveWorkspaceID  int                  `json:"activeWorkspaceId"`
+	ActiveTabID        int                  `json:"activeTabId"`
+	ActivePaneID       int                  `json:"activePaneId"`
+	ActiveTheme        string               `json:"activeTheme,omitempty"`
+	TerminalScrollback int                  `json:"terminalScrollback,omitempty"`
+	Workspaces         []GUIWorkspaceInfo   `json:"workspaces"`
+	Groups             []GUIGroupSummary    `json:"groups"`
+	Permissions        []GUIPermissionEntry `json:"permissions"`
+	Ports              []MuxPortInfo        `json:"ports"`
+	LaunchTools        []GUILaunchTool      `json:"launchTools"`
+	UnreadInbox        int                  `json:"unreadInbox,omitempty"`
 }
 
 // --- GUI Agent DTOs ---
@@ -252,12 +253,12 @@ type GUIAgentSnapshotResponse struct {
 	HasPricing            bool                 `json:"hasPricing,omitempty"`
 	OutputTokensPerSecond float64              `json:"outputTokensPerSecond"`
 	SpeedEstimated        bool                 `json:"speedEstimated,omitempty"`
-	Verification          string                `json:"verification,omitempty"`
-	LastError             string                `json:"lastError,omitempty"`
-	AvailableModels       []GUIAvailableModel   `json:"availableModels"`
-	AvailableAgents       []GUIAvailableAgent   `json:"availableAgents"`
-	SlashCommands         []GUISlashCommandDTO  `json:"slashCommands"`
-	RewindCount           int                   `json:"rewindCount,omitempty"`
+	Verification          string               `json:"verification,omitempty"`
+	LastError             string               `json:"lastError,omitempty"`
+	AvailableModels       []GUIAvailableModel  `json:"availableModels"`
+	AvailableAgents       []GUIAvailableAgent  `json:"availableAgents"`
+	SlashCommands         []GUISlashCommandDTO `json:"slashCommands"`
+	RewindCount           int                  `json:"rewindCount,omitempty"`
 }
 
 type GUIImageAttachment struct {

@@ -15,6 +15,7 @@ import {
   Wrench,
 } from 'lucide-react'
 import { callRPC } from '../../api/client'
+import { getDesktopConfig } from '../../api/desktop'
 import type {
   DensityMode,
   ExternalHarnessStatusDTO,
@@ -31,24 +32,41 @@ import type {
   GUISkillDTO,
   GUISkillsActionResponse,
 } from '../../api/types'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 
 type SettingsSection = 'providers' | 'mcp' | 'nativeHooks' | 'themes' | 'hooks' | 'safety'
 
-export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
+export const SettingsPane: React.FC = () => {
   const {
     activeProjectId,
     themes,
     activeTheme,
     density,
     glassMaterial,
+    isDesktop,
     settingsRevision,
     setTheme,
     setPreviewTheme,
     setDensity,
     setGlassMaterial,
+    setTerminalScrollback,
     toast,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(useShallow((s) => ({
+    activeProjectId: s.activeProjectId,
+    themes: s.themes,
+    activeTheme: s.activeTheme,
+    density: s.density,
+    glassMaterial: s.glassMaterial,
+    isDesktop: s.isDesktop,
+    settingsRevision: s.settingsRevision,
+    setTheme: s.setTheme,
+    setPreviewTheme: s.setPreviewTheme,
+    setDensity: s.setDensity,
+    setGlassMaterial: s.setGlassMaterial,
+    setTerminalScrollback: s.setTerminalScrollback,
+    toast: s.toast,
+  })))
 
   const [section, setSection] = useState<SettingsSection>('providers')
   const [snap, setSnap] = useState<GUISettingsSnapshotResponse | null>(null)
@@ -75,7 +93,6 @@ export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
   const [harnesses, setHarnesses] = useState<ExternalHarnessStatusDTO[]>([])
   const [hookTestResult, setHookTestResult] = useState<GUIHookTestResult | null>(null)
 
-  // Phase 4: MCP, Skills & Native Hooks
   const [mcpServers, setMcpServers] = useState<GUIMCPServerDTO[]>([])
   const [mcpAddOpen, setMcpAddOpen] = useState(false)
   const [mcpId, setMcpId] = useState('')
@@ -117,7 +134,12 @@ export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
   useEffect(() => {
     if (section === 'mcp') void loadMCPAndSkills()
     if (section === 'nativeHooks') void loadNativeHooks()
-  }, [section, loadMCPAndSkills, loadNativeHooks, settingsRevision])
+    if (section !== 'themes') setPreviewTheme(null)
+  }, [section, loadMCPAndSkills, loadNativeHooks, settingsRevision, setPreviewTheme])
+
+  useEffect(() => {
+    return () => setPreviewTheme(null)
+  }, [setPreviewTheme])
 
   const mcpAction = async (payload: Record<string, unknown>) => {
     if (!activeProjectId) return null
@@ -163,12 +185,15 @@ export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
       const res = await callRPC<GUISettingsSnapshotResponse>(activeProjectId, 'gui.settings.snapshot', { scope })
       setSnap(res)
       setHarnesses(res.harnesses || [])
+      if (typeof res.terminalScrollback === 'number' && res.terminalScrollback > 0) {
+        setTerminalScrollback(res.terminalScrollback)
+      }
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to load settings', 'danger')
     } finally {
       setLoading(false)
     }
-  }, [activeProjectId, hookScope, toast])
+  }, [activeProjectId, hookScope, setTerminalScrollback, toast])
 
   useEffect(() => {
     void loadSettings(hookScope)
@@ -179,6 +204,9 @@ export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
     try {
       const res = await callRPC<GUISettingsSnapshotResponse>(activeProjectId, 'gui.settings.save', patch)
       setSnap(res)
+      if (typeof res.terminalScrollback === 'number' && res.terminalScrollback > 0) {
+        setTerminalScrollback(res.terminalScrollback)
+      }
       toast(okMsg, 'success')
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Save failed', 'danger')
@@ -589,12 +617,16 @@ export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               {(
                 [
-                  {
-                    id: 'liquid-glass' as GlassMaterial,
-                    title: 'Liquid Glass',
-                    desc: 'Translucent Apple Glass backdrop with specular hairlines',
-                    previewBg: 'linear-gradient(135deg, color-mix(in srgb, var(--accent) 26%, transparent), color-mix(in srgb, var(--surface) 38%, transparent))',
-                  },
+                  ...(isDesktop && !getDesktopConfig().supportsLiquidGlass
+                    ? []
+                    : [
+                        {
+                          id: 'liquid-glass' as GlassMaterial,
+                          title: 'Liquid Glass',
+                          desc: 'Translucent Apple Glass backdrop with specular hairlines',
+                          previewBg: 'linear-gradient(135deg, color-mix(in srgb, var(--accent) 26%, transparent), color-mix(in srgb, var(--surface) 38%, transparent))',
+                        },
+                      ]),
                   {
                     id: 'frosted' as GlassMaterial,
                     title: 'Frosted',
@@ -1077,7 +1109,12 @@ export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
                     min={0}
                     max={10}
                     value={snap.web.maxResults || 0}
-                    onChange={(e) => void saveSettings({ webMaxResults: Number(e.target.value) })}
+                    onBlur={(e) => void saveSettings({ webMaxResults: Number(e.target.value) })}
+                    onChange={(e) =>
+                      setSnap((prev) =>
+                        prev ? { ...prev, web: { ...prev.web, maxResults: Number(e.target.value) } } : prev,
+                      )
+                    }
                     className="h-7 w-20 px-2 rounded text-[11.5px] outline-none"
                     style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
                   />
@@ -1089,7 +1126,12 @@ export const SettingsPane: React.FC<{ pane?: unknown }> = () => {
                     min={0}
                     max={120}
                     value={snap.web.timeoutSeconds || 0}
-                    onChange={(e) => void saveSettings({ webTimeoutSeconds: Number(e.target.value) })}
+                    onBlur={(e) => void saveSettings({ webTimeoutSeconds: Number(e.target.value) })}
+                    onChange={(e) =>
+                      setSnap((prev) =>
+                        prev ? { ...prev, web: { ...prev.web, timeoutSeconds: Number(e.target.value) } } : prev,
+                      )
+                    }
                     className="h-7 w-20 px-2 rounded text-[11.5px] outline-none"
                     style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
                   />

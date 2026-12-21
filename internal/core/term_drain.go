@@ -16,8 +16,7 @@ const (
 	// wait / info) at 1 MiB per call.
 	maxTermFlushChunks = 16
 
-	bgDrainHeadlessInterval = 5 * time.Millisecond
-	bgDrainAttachedInterval = 30 * time.Millisecond
+	bgDrainInterval = 5 * time.Millisecond
 )
 
 // DrainOutputLocked consumes up to maxBytes of buffered PTY output and feeds it
@@ -60,22 +59,6 @@ func (t *TerminalTab) FlushOutputLocked(chunkBytes, maxChunks int) (total int, m
 	return total, more
 }
 
-// SetUIAttached tells the WorkspaceManager whether an interactive TUI event
-// loop is actively rendering visible terminals. When true, visible terminals
-// are drained inline during frame rendering (zero VTMu contention) while
-// hidden/background terminals are consumed by the background drain loop without
-// triggering foreground UI Notify(). When false (headless daemon or core-only
-// tests), all terminals are consumed by the background drain loop.
-func (m *WorkspaceManager) SetUIAttached(attached bool) {
-	if m == nil {
-		return
-	}
-	prev := m.uiAttached.Swap(attached)
-	if prev && !attached {
-		m.nudgeBackgroundDrain()
-	}
-}
-
 // PublishPaneOutput emits a coalesced pane.output mux event for a terminal pane.
 func (m *WorkspaceManager) PublishPaneOutput(wsID, wsTabID, paneID int) {
 	if m == nil {
@@ -95,30 +78,6 @@ func (m *WorkspaceManager) emitTermOutput() {
 		return
 	}
 	m.emitChange()
-}
-
-// TabViewRef identifies a (workspace, workspace-tab) currently viewed by an
-// attached client in grouped-session independent view mode.
-type TabViewRef struct {
-	WorkspaceID int
-	TabID       int
-}
-
-// SetVisibleViews updates the set of (workspace, tab) pairs currently displayed
-// across all attached TUI clients in independent-view mode. Passing nil/empty
-// reverts visibility gating to the single active workspace & tab.
-func (m *WorkspaceManager) SetVisibleViews(views []TabViewRef) {
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	if len(views) == 0 {
-		m.visibleViews = nil
-	} else {
-		m.visibleViews = append(m.visibleViews[:0], views...)
-	}
-	m.mu.Unlock()
-	m.nudgeBackgroundDrainIfStarted()
 }
 
 // ActiveViewContext returns the currently selected (workspaceID, tabID).
@@ -289,94 +248,15 @@ func (m *WorkspaceManager) LivePaneIDs() map[int]struct{} {
 	return live
 }
 
-// isTabVisibleLocked reports whether tab is currently rendered on screen across
-// all 4 visibility layers: active workspace (or any client's viewed workspace
-// tab in independent-view mode), active workspace tab, non-hidden BSP leaf not
-// occluded by zoom, and active terminal sub-tab.
-func (m *WorkspaceManager) isTabVisibleLocked(ws *Workspace, p *Pane, tab *TerminalTab) bool {
-	if ws == nil || p == nil || tab == nil {
-		return false
-	}
-	if len(m.visibleViews) > 0 {
-		matchedWS := false
-		matchedTab := false
-		for _, v := range m.visibleViews {
-			if v.WorkspaceID == ws.ID {
-				matchedWS = true
-				if p.tab != nil && (v.TabID == 0 || v.TabID == p.tab.ID) {
-					matchedTab = true
-					break
-				}
-			}
-		}
-		if !matchedWS {
-			return false
-		}
-		if ws.Floating != nil && ws.Floating.Pane == p {
-			return ws.Floating.Visible && p.ActiveTerminal() == tab
-		}
-		if !matchedTab || p.tab == nil {
-			return false
-		}
-	} else {
-		if ws.ID != m.activeWSID {
-			return false
-		}
-		if ws.Floating != nil && ws.Floating.Pane == p {
-			return ws.Floating.Visible && p.ActiveTerminal() == tab
-		}
-		if p.tab == nil || p.tab != ws.WorkspaceTab {
-			return false
-		}
-	}
-	if p.tab.hiddenIndex(p.ID) >= 0 {
-		return false
-	}
-	if p.tab.Layout == nil || p.tab.Layout.FindLeaf(p.ID) == nil {
-		return false
-	}
-	if p.tab.ZoomedPaneID > 0 && p.tab.ZoomedPaneID != p.ID {
-		return false
-	}
-	return p.ActiveTerminal() == tab
-}
-
 func (m *WorkspaceManager) onTerminalDataReady(wsID, paneID int, tab *TerminalTab) {
 	// Ensure the background drain worker is running as soon as any session
-	// emits output, so if a visible terminal switches to hidden/background
-	// before the next UI frame drains it, emitChange()'s nudge always wakes
-	// the worker instead of letting the 512 KiB buffer stall.
+	// emits output so VT state and RawStream remain fed continuously.
 	m.startBackgroundDrain()
-
-	m.mu.RLock()
-	visible := false
-	if m.uiAttached.Load() {
-		for _, ws := range m.workspaces {
-			if ws.ID == wsID {
-				p := ws.Panes[paneID]
-				if p == nil && ws.Floating != nil && ws.Floating.Pane != nil && ws.Floating.Pane.ID == paneID {
-					p = ws.Floating.Pane
-				}
-				visible = m.isTabVisibleLocked(ws, p, tab)
-				break
-			}
-		}
-	}
-	m.mu.RUnlock()
-
-	if visible {
-		m.emitTermOutput()
-		return
-	}
 	m.nudgeBackgroundDrain()
 }
 
 func (m *WorkspaceManager) onTerminalDataReadyLocked(ws *Workspace, p *Pane, tab *TerminalTab) {
 	m.startBackgroundDrain()
-	if m.uiAttached.Load() && m.isTabVisibleLocked(ws, p, tab) {
-		m.emitTermOutput()
-		return
-	}
 	m.nudgeBackgroundDrain()
 }
 
@@ -568,10 +448,6 @@ func (m *WorkspaceManager) runBackgroundTermDrain() {
 	paceArmed := false
 
 	armPace := func() {
-		interval := bgDrainHeadlessInterval
-		if m.uiAttached.Load() {
-			interval = bgDrainAttachedInterval
-		}
 		if paceArmed {
 			if !paceTimer.Stop() {
 				select {
@@ -580,7 +456,7 @@ func (m *WorkspaceManager) runBackgroundTermDrain() {
 				}
 			}
 		}
-		paceTimer.Reset(interval)
+		paceTimer.Reset(bgDrainInterval)
 		paceArmed = true
 	}
 
@@ -621,7 +497,6 @@ func (m *WorkspaceManager) collectBackgroundDrainTargets() []pendingDrainTarget 
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	uiAttached := m.uiAttached.Load()
 	var targets []pendingDrainTarget
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
@@ -634,9 +509,6 @@ func (m *WorkspaceManager) collectBackgroundDrainTargets() []pendingDrainTarget 
 			}
 			for _, tab := range p.Terms {
 				if tab == nil || tab.Session == nil {
-					continue
-				}
-				if uiAttached && m.isTabVisibleLocked(ws, p, tab) {
 					continue
 				}
 				if tab.Session.HasPendingOutput() {
@@ -653,9 +525,6 @@ func (m *WorkspaceManager) collectBackgroundDrainTargets() []pendingDrainTarget 
 			fp := ws.Floating.Pane
 			for _, tab := range fp.Terms {
 				if tab == nil || tab.Session == nil {
-					continue
-				}
-				if uiAttached && m.isTabVisibleLocked(ws, fp, tab) {
 					continue
 				}
 				if tab.Session.HasPendingOutput() {

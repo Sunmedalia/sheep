@@ -13,6 +13,7 @@ import type {
   GUIThemeDTO,
   GUIThemesResponse,
   HealthResponse,
+  MuxSessionSnapshotResponseDTO,
   ProjectSummary,
   SidebarMode,
 } from '../api/types'
@@ -58,10 +59,10 @@ export interface WorkbenchState {
   desktopPlatform: string
 
   // Chrome & layout state
-  sidebarOpen: boolean
   sidebarPanelOpen: boolean
   sidebarWidth: number
   sidebarMode: SidebarMode
+  terminalScrollback: number
   permissionDrawerOpen: boolean
   commandPaletteOpen: boolean
   newWorkspaceModalOpen: boolean
@@ -70,6 +71,8 @@ export interface WorkbenchState {
   tasksDrawerOpen: boolean
   scriptsModalOpen: boolean
   pendingCitation: { text: string; targetKind: 'agent' | 'group'; nonce: number } | null
+  filesOpenRevision: number
+  pendingFileJump: { path: string; line?: number } | null
   diffTargetPath: string | null
   contextMenu: { x: number; y: number; items: ContextMenuItem[] } | null
   confirmState: ConfirmOptions | null
@@ -93,18 +96,18 @@ export interface WorkbenchState {
   setGlassMaterial: (material: GlassMaterial) => void
 
   // Chrome setters
-  setSidebarOpen: (open: boolean) => void
-  setSidebarPanelOpen: (open: boolean) => void
   toggleSidebar: () => void
   setSidebarWidth: (w: number) => void
   setSidebarMode: (mode: SidebarMode) => void
   toggleSidebarMode: (mode: SidebarMode) => void
+  setTerminalScrollback: (lines: number) => void
   openContextMenu: (x: number, y: number, items: ContextMenuItem[]) => void
   closeContextMenu: () => void
   requestConfirm: (opts: ConfirmOptions) => Promise<boolean>
   resolveConfirm: (ok: boolean) => void
   openDiffFile: (absPath: string) => Promise<void>
   clearDiffTargetPath: () => void
+  clearPendingFileJump: () => void
   runCommandInTerminal: (command: string) => Promise<void>
   closeOtherTabs: (workspaceId: number, keepTabId: number) => Promise<void>
   setPermissionDrawerOpen: (open: boolean) => void
@@ -129,6 +132,7 @@ export interface WorkbenchState {
   clearCitation: () => void
   refreshGroups: () => Promise<void>
   togglePaneKind: (kind: 'diff' | 'files' | 'group' | 'inbox' | 'config' | 'terminal' | 'agent') => Promise<void>
+  focusOrOpenPaneKind: (kind: 'diff' | 'files' | 'group' | 'inbox' | 'config' | 'terminal' | 'agent') => Promise<void>
   openFileInPane: (path: string, line?: number) => Promise<void>
   openGroupInPane: (groupId: string) => Promise<void>
   toggleZenMode: () => void
@@ -166,12 +170,25 @@ export interface WorkbenchState {
 let eventsCleanup: (() => void) | null = null
 let snapTimer: number | null = null
 let confirmResolver: ((ok: boolean) => void) | null = null
+let projectGeneration = 0
+let bootstrapPromise: Promise<void> | null = null
 const agentTimers = new Map<string, number>()
+
+function clearScheduledRefreshes(): void {
+  if (snapTimer !== null) {
+    window.clearTimeout(snapTimer)
+    snapTimer = null
+  }
+  for (const id of agentTimers.values()) {
+    window.clearTimeout(id)
+  }
+  agentTimers.clear()
+}
 
 function loadSavedSidebarWidth(): number {
   try {
     const raw = Number(localStorage.getItem('dodo-gui-sidebar-width'))
-    if (Number.isFinite(raw) && raw >= 180 && raw <= 420) return raw
+    if (Number.isFinite(raw) && raw >= 200 && raw <= 440) return raw
   } catch {
     // ignore
   }
@@ -245,10 +262,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     if (!projectId) return
     eventsCleanup = connectEventsWS({
       projectId,
-      onStatus: (status) => set({ connectionStatus: status }),
+      onStatus: (status, isReconnect) => {
+        set({ connectionStatus: status })
+        if (status === 'connected' && isReconnect && get().activeProjectId === projectId) {
+          void get().refreshSnapshot()
+          const snap = get().snapshot
+          const ws = snap?.workspaces.find((w) => w.active) || snap?.workspaces[0]
+          const tab = ws?.tabs.find((t) => t.active) || ws?.tabs[0]
+          for (const p of tab?.panes || []) {
+            if (p.kind === 'agent' && !p.hidden) void get().refreshAgent(p.uid)
+          }
+        }
+      },
       onMessage: (msg) => {
         if (msg.type === 'projects') {
-          set({ projects: msg.projects })
+          if (JSON.stringify(get().projects) !== JSON.stringify(msg.projects)) {
+            set({ projects: msg.projects })
+          }
           return
         }
         if (msg.type === 'event') {
@@ -311,10 +341,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
   }
 
   const loadProjectData = async (projectId: string) => {
+    const gen = ++projectGeneration
+    clearScheduledRefreshes()
     const [rawSnap, themesRes] = await Promise.all([
       callRPC<GUISnapshotResponse>(projectId, 'gui.snapshot'),
       callRPC<GUIThemesResponse>(projectId, 'gui.themes'),
     ])
+    if (gen !== projectGeneration) return
     const snap = normalizeSnapshot(rawSnap)
     const resolvedTheme =
       themesRes.themes.find((t) => t.name.toLowerCase() === themesRes.activeName.toLowerCase()) ||
@@ -330,6 +363,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       previewTheme: null,
       loading: false,
       agentSnapshots: {},
+      ...(typeof snap.terminalScrollback === 'number' &&
+      Number.isFinite(snap.terminalScrollback) &&
+      snap.terminalScrollback >= 500 &&
+      snap.terminalScrollback <= 100000
+        ? { terminalScrollback: Math.round(snap.terminalScrollback) }
+        : {}),
     })
     // Preload active agent panes so they render instantly.
     for (const ws of snap.workspaces) {
@@ -370,14 +409,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     activeTheme: DEFAULT_MIST_NAVY_THEME,
     previewTheme: null,
     density: loadSavedDensity(),
-    glassMaterial: loadSavedMaterial(false),
+    glassMaterial: loadSavedMaterial(),
     isDesktop: false,
     desktopPlatform: 'web',
 
-    sidebarOpen: true,
     sidebarPanelOpen: true,
     sidebarWidth: loadSavedSidebarWidth(),
     sidebarMode: 'spaces',
+    terminalScrollback: 10000,
     permissionDrawerOpen: false,
     commandPaletteOpen: false,
     newWorkspaceModalOpen: false,
@@ -386,6 +425,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     tasksDrawerOpen: false,
     scriptsModalOpen: false,
     pendingCitation: null,
+    filesOpenRevision: 0,
+    pendingFileJump: null,
     diffTargetPath: null,
     contextMenu: null,
     confirmState: null,
@@ -400,41 +441,47 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     toasts: [],
 
     bootstrap: async () => {
-      const desktopCfg = await initDesktopBridge()
-      const density = loadSavedDensity()
-      const material = loadSavedMaterial(desktopCfg.isDesktop)
-      applyDensity(density)
-      applyMaterial(material)
-      applyTheme(DEFAULT_MIST_NAVY_THEME)
-      set({
-        density,
-        glassMaterial: material,
-        isDesktop: desktopCfg.isDesktop,
-        desktopPlatform: desktopCfg.platform,
-        loading: true,
-        authRequired: false,
-      })
-      try {
-        const [health, projects] = await Promise.all([fetchHealth(), fetchProjects()])
-        set({ health, projects })
-        const chosen =
-          (health.defaultProjectId && projects.find((p) => p.id === health.defaultProjectId && p.running)?.id) ||
-          projects.find((p) => p.running)?.id ||
-          health.defaultProjectId ||
-          ''
-        if (chosen) {
-          await loadProjectData(chosen)
-        } else {
+      if (bootstrapPromise) return bootstrapPromise
+      bootstrapPromise = (async () => {
+        const desktopCfg = await initDesktopBridge()
+        const density = loadSavedDensity()
+        const material = loadSavedMaterial()
+        applyDensity(density)
+        applyMaterial(material)
+        applyTheme(DEFAULT_MIST_NAVY_THEME)
+        set({
+          density,
+          glassMaterial: material,
+          isDesktop: desktopCfg.isDesktop,
+          desktopPlatform: desktopCfg.platform,
+          loading: true,
+          authRequired: false,
+        })
+        try {
+          const [health, projects] = await Promise.all([fetchHealth(), fetchProjects()])
+          set({ health, projects })
+          const chosen =
+            (health.defaultProjectId && projects.find((p) => p.id === health.defaultProjectId && p.running)?.id) ||
+            projects.find((p) => p.running)?.id ||
+            health.defaultProjectId ||
+            ''
+          if (chosen) {
+            await loadProjectData(chosen)
+          } else {
+            set({ loading: false })
+          }
+        } catch (err) {
+          if (err instanceof RPCError && err.status === 401) {
+            set({ authRequired: true, loading: false })
+            return
+          }
           set({ loading: false })
+          get().toast(err instanceof Error ? err.message : 'Failed to connect to Sheep', 'danger')
         }
-      } catch (err) {
-        if (err instanceof RPCError && err.status === 401) {
-          set({ authRequired: true, loading: false })
-          return
-        }
-        set({ loading: false })
-        get().toast(err instanceof Error ? err.message : 'Failed to connect to Sheep', 'danger')
-      }
+      })().finally(() => {
+        bootstrapPromise = null
+      })
+      return bootstrapPromise
     },
 
     selectProject: async (projectId) => {
@@ -475,13 +522,43 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
 
     refreshSnapshot: async () => {
       const pId = get().activeProjectId
+      const gen = projectGeneration
       if (!pId) return
       try {
         const snap = await callRPC<GUISnapshotResponse>(pId, 'gui.snapshot')
+        if (gen !== projectGeneration || get().activeProjectId !== pId) return
         const norm = normalizeSnapshot(snap)
         setDesktopDockBadge((norm.permissions?.length || 0) + (norm.unreadInbox || 0))
-        set({ snapshot: norm })
+        const liveUIDs = new Set<string>()
+        for (const ws of norm.workspaces) {
+          for (const tab of ws.tabs) {
+            for (const p of tab.panes) {
+              liveUIDs.add(p.uid)
+            }
+          }
+        }
+        set((s) => {
+          const prevAgents = s.agentSnapshots
+          let pruned = prevAgents
+          for (const uid of Object.keys(prevAgents)) {
+            if (!liveUIDs.has(uid)) {
+              if (pruned === prevAgents) pruned = { ...prevAgents }
+              delete pruned[uid]
+            }
+          }
+          return {
+            snapshot: norm,
+            agentSnapshots: pruned,
+            ...(typeof norm.terminalScrollback === 'number' &&
+            Number.isFinite(norm.terminalScrollback) &&
+            norm.terminalScrollback >= 500 &&
+            norm.terminalScrollback <= 100000
+              ? { terminalScrollback: Math.round(norm.terminalScrollback) }
+              : {}),
+          }
+        })
       } catch (err) {
+        if (gen !== projectGeneration) return
         if (err instanceof RPCError && err.status === 401) {
           set({ authRequired: true })
         }
@@ -490,9 +567,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
 
     refreshAgent: async (paneUid) => {
       const pId = get().activeProjectId
+      const gen = projectGeneration
       if (!pId || !paneUid) return
       try {
         const ag = await callRPC<GUIAgentSnapshotResponse>(pId, 'gui.agent.snapshot', { target: paneUid })
+        if (gen !== projectGeneration || get().activeProjectId !== pId) return
         set((s) => ({
           agentSnapshots: { ...s.agentSnapshots, [paneUid]: normalizeAgentSnapshot(ag) },
         }))
@@ -501,13 +580,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       }
     },
 
-    setSidebarOpen: (open) => set({ sidebarOpen: open, sidebarPanelOpen: open }),
-    setSidebarPanelOpen: (open) => set({ sidebarPanelOpen: open, sidebarOpen: open }),
     toggleSidebar: () =>
-      set((s) => {
-        const next = !s.sidebarPanelOpen
-        return { sidebarPanelOpen: next, sidebarOpen: next }
-      }),
+      set((s) => ({ sidebarPanelOpen: !s.sidebarPanelOpen })),
     setSidebarWidth: (w) => {
       const clamped = Math.max(200, Math.min(440, Math.round(w)))
       set({ sidebarWidth: clamped })
@@ -517,14 +591,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         // ignore
       }
     },
-    setSidebarMode: (mode) => set({ sidebarMode: mode, sidebarPanelOpen: true, sidebarOpen: true }),
+    setSidebarMode: (mode) => set({ sidebarMode: mode, sidebarPanelOpen: true }),
     toggleSidebarMode: (mode) =>
       set((s) => {
         if (s.sidebarMode === mode && s.sidebarPanelOpen) {
-          return { sidebarPanelOpen: false, sidebarOpen: false }
+          return { sidebarPanelOpen: false }
         }
-        return { sidebarMode: mode, sidebarPanelOpen: true, sidebarOpen: true }
+        return { sidebarMode: mode, sidebarPanelOpen: true }
       }),
+    setTerminalScrollback: (lines) => {
+      if (Number.isFinite(lines) && lines >= 500 && lines <= 100000) {
+        set({ terminalScrollback: Math.round(lines) })
+      }
+    },
     openContextMenu: (x, y, items) => set({ contextMenu: { x, y, items } }),
     closeContextMenu: () => set({ contextMenu: null }),
     requestConfirm: (opts) => {
@@ -556,6 +635,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       }
     },
     clearDiffTargetPath: () => set({ diffTargetPath: null }),
+    clearPendingFileJump: () => set({ pendingFileJump: null }),
     runCommandInTerminal: async (command) => {
       const trimmed = command.trim()
       if (!trimmed) return
@@ -569,12 +649,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         get().toast('Sent command to terminal', 'success')
         return
       }
-      await get().toggleFloatingTerminal()
+      const alreadyVisible = Boolean(ws?.floating?.visible && ws?.floating?.paneUid)
+      if (!alreadyVisible) {
+        await get().toggleFloatingTerminal()
+      }
       const freshWS = get().snapshot?.workspaces.find((w) => w.active) || get().snapshot?.workspaces[0]
       if (freshWS?.floating?.paneUid) {
-        window.setTimeout(() => {
-          void get().sendPTYInput(freshWS.floating!.paneUid, `${trimmed}\r`, freshWS.floating!.activeTermTabId)
-        }, 250)
+        const delay = alreadyVisible ? 0 : 250
+        if (delay === 0) {
+          await get().sendPTYInput(freshWS.floating.paneUid, `${trimmed}\r`, freshWS.floating.activeTermTabId)
+        } else {
+          window.setTimeout(() => {
+            void get().sendPTYInput(freshWS.floating!.paneUid, `${trimmed}\r`, freshWS.floating!.activeTermTabId)
+          }, delay)
+        }
         get().toast('Sent command to floating terminal', 'success')
       }
     },
@@ -663,16 +751,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       const pId = get().activeProjectId
       if (!pId) return
       try {
-        const res = await callRPC<{ workspaces: number; tabs: number; panes: number }>(pId, 'mux.restore_session', { force })
+        const res = await callRPC<MuxSessionSnapshotResponseDTO>(pId, 'mux.restore_session', { force })
         await get().refreshSnapshot()
-        get().toast(`Session restored (${res.workspaces} ws, ${res.tabs} tabs, ${res.panes} panes)`, 'success')
+        const warnSuffix = res.warnings?.length ? ` · ${res.warnings[0]}` : ''
+        get().toast(`Session restored (${res.workspaces} ws, ${res.tabs} tabs, ${res.panes} panes)${warnSuffix}`, res.warnings?.length ? 'warning' : 'success')
       } catch (err) {
         get().toast(err instanceof Error ? err.message : 'Failed to restore session', 'danger')
       }
     },
     insertCitation: (text, targetKind) => {
       set({ pendingCitation: { text, targetKind, nonce: Date.now() } })
-      void get().togglePaneKind(targetKind === 'group' ? 'group' : 'agent').catch(() => {})
+      void get().focusOrOpenPaneKind(targetKind === 'group' ? 'group' : 'agent').catch(() => {})
       get().toast(`Inserted ${text} into ${targetKind === 'group' ? 'Group' : 'Agent'}`, 'success')
     },
     clearCitation: () => set({ pendingCitation: null }),
@@ -699,12 +788,29 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         get().toast(err instanceof Error ? err.message : `Failed to toggle ${kind}`, 'danger')
       }
     },
+    focusOrOpenPaneKind: async (kind) => {
+      const snap = get().snapshot
+      const ws = snap?.workspaces.find((w) => w.active) || snap?.workspaces[0]
+      const tab = ws?.tabs.find((t) => t.active) || ws?.tabs[0]
+      const existing = tab?.panes.find((p) => p.kind === kind && !p.hidden)
+      if (existing) {
+        if (existing.id !== tab?.activePaneId) {
+          await get().focusPane(existing.uid)
+        }
+        return
+      }
+      await get().togglePaneKind(kind)
+    },
     openFileInPane: async (path, line) => {
       const pId = get().activeProjectId
       if (!pId || !path) return
       try {
         await callRPC(pId, 'mux.open', { path, line: line || 0 })
         await get().refreshSnapshot()
+        set((s) => ({
+          filesOpenRevision: s.filesOpenRevision + 1,
+          pendingFileJump: { path, line: line && line > 0 ? line : undefined },
+        }))
       } catch (err) {
         get().toast(err instanceof Error ? err.message : `Failed to open ${path}`, 'danger')
       }
@@ -734,6 +840,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     },
 
     setPreviewTheme: (theme) => {
+      if (get().previewTheme === theme) return
       set({ previewTheme: theme })
       applyTheme(theme || get().activeTheme)
     },

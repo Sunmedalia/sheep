@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react'
 import { Loader2, Lock } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { CommandPalette } from './components/chrome/CommandPalette'
 import { FloatingTerminal } from './components/chrome/FloatingTerminal'
 import { NewGroupModal } from './components/chrome/NewGroupModal'
@@ -116,6 +117,7 @@ const WorkbenchApp: React.FC = () => {
     setScriptsModalOpen,
     toggleFloatingTerminal,
     togglePaneKind,
+    focusOrOpenPaneKind,
     splitPane,
     zoomPane,
     switchWorkspace,
@@ -125,7 +127,36 @@ const WorkbenchApp: React.FC = () => {
     restoreSession,
     setGlassMaterial,
     toggleZenMode,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(
+    useShallow((s) => ({
+      loading: s.loading,
+      authRequired: s.authRequired,
+      snapshot: s.snapshot,
+      zenMode: s.zenMode,
+      toasts: s.toasts,
+      dismissToast: s.dismissToast,
+      bootstrap: s.bootstrap,
+      toggleSidebar: s.toggleSidebar,
+      setCommandPaletteOpen: s.setCommandPaletteOpen,
+      setPermissionDrawerOpen: s.setPermissionDrawerOpen,
+      setNewWorkspaceModalOpen: s.setNewWorkspaceModalOpen,
+      setQuickOpenModalOpen: s.setQuickOpenModalOpen,
+      setTasksDrawerOpen: s.setTasksDrawerOpen,
+      setScriptsModalOpen: s.setScriptsModalOpen,
+      toggleFloatingTerminal: s.toggleFloatingTerminal,
+      togglePaneKind: s.togglePaneKind,
+      focusOrOpenPaneKind: s.focusOrOpenPaneKind,
+      splitPane: s.splitPane,
+      zoomPane: s.zoomPane,
+      switchWorkspace: s.switchWorkspace,
+      hidePane: s.hidePane,
+      openProjectFolderDialog: s.openProjectFolderDialog,
+      saveSession: s.saveSession,
+      restoreSession: s.restoreSession,
+      setGlassMaterial: s.setGlassMaterial,
+      toggleZenMode: s.toggleZenMode,
+    })),
+  )
 
   useEffect(() => {
     void bootstrap()
@@ -141,12 +172,12 @@ const WorkbenchApp: React.FC = () => {
         case 'new-workspace': setNewWorkspaceModalOpen(true); break
         case 'save-session': void saveSession(); break
         case 'restore-session': void restoreSession(false); break
-        case 'open-settings': void togglePaneKind('config'); break
+        case 'open-settings': void focusOrOpenPaneKind('config'); break
         case 'command-palette': setCommandPaletteOpen(!useWorkbenchStore.getState().commandPaletteOpen); break
         case 'quick-open': setQuickOpenModalOpen(true); break
         case 'toggle-sidebar': toggleSidebar(); break
-        case 'open-scripts': setScriptsModalOpen(true); break
-        case 'open-tasks': setTasksDrawerOpen(true); break
+        case 'open-scripts': setScriptsModalOpen(!useWorkbenchStore.getState().scriptsModalOpen); break
+        case 'open-tasks': setTasksDrawerOpen(!useWorkbenchStore.getState().tasksDrawerOpen); break
         case 'toggle-floating': void toggleFloatingTerminal(); break
         case 'toggle-zen': toggleZenMode(); break
         case 'material:liquid-glass': setGlassMaterial('liquid-glass'); break
@@ -161,7 +192,7 @@ const WorkbenchApp: React.FC = () => {
     setNewWorkspaceModalOpen,
     saveSession,
     restoreSession,
-    togglePaneKind,
+    focusOrOpenPaneKind,
     setCommandPaletteOpen,
     setQuickOpenModalOpen,
     toggleSidebar,
@@ -172,9 +203,10 @@ const WorkbenchApp: React.FC = () => {
     setGlassMaterial,
   ])
 
-  // Global Dodo keyboard shortcuts
+  // Global Sheep keyboard shortcuts (match physical e.code for Alt chords on macOS)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (useWorkbenchStore.getState().passthroughLock) return
       const k = e.key.toLowerCase()
       if ((e.metaKey || e.ctrlKey) && k === 'k') {
         e.preventDefault()
@@ -193,8 +225,8 @@ const WorkbenchApp: React.FC = () => {
       }
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
         const snap = useWorkbenchStore.getState().snapshot
-        if (/^[1-9]$/.test(k) && snap) {
-          const idx = Number(k) - 1
+        if (/^Digit[1-9]$/.test(e.code) && snap) {
+          const idx = Number(e.code.slice(5)) - 1
           const ws = snap.workspaces[idx]
           if (ws) {
             e.preventDefault()
@@ -202,20 +234,20 @@ const WorkbenchApp: React.FC = () => {
           }
           return
         }
-        if (k === 'v') { e.preventDefault(); void splitPane('horizontal', 'terminal'); return }
-        if (k === 's') { e.preventDefault(); void splitPane('vertical', 'agent'); return }
-        if (k === 'd') { e.preventDefault(); void togglePaneKind('diff'); return }
-        if (k === 'f') { e.preventDefault(); void togglePaneKind('files'); return }
-        if (k === 'g') { e.preventDefault(); void togglePaneKind('group'); return }
-        if (k === 'i') { e.preventDefault(); void togglePaneKind('inbox'); return }
-        if (k === 't') { e.preventDefault(); setTasksDrawerOpen(!useWorkbenchStore.getState().tasksDrawerOpen); return }
-        if (k === 'r') { e.preventDefault(); setScriptsModalOpen(!useWorkbenchStore.getState().scriptsModalOpen); return }
-        if (k === ',') { e.preventDefault(); void togglePaneKind('config'); return }
+        if (e.code === 'KeyV') { e.preventDefault(); void splitPane('horizontal', 'terminal'); return }
+        if (e.code === 'KeyS') { e.preventDefault(); void splitPane('vertical', 'agent'); return }
+        if (e.code === 'KeyD') { e.preventDefault(); void togglePaneKind('diff'); return }
+        if (e.code === 'KeyF') { e.preventDefault(); void togglePaneKind('files'); return }
+        if (e.code === 'KeyG') { e.preventDefault(); void togglePaneKind('group'); return }
+        if (e.code === 'KeyI') { e.preventDefault(); void togglePaneKind('inbox'); return }
+        if (e.code === 'KeyT') { e.preventDefault(); setTasksDrawerOpen(!useWorkbenchStore.getState().tasksDrawerOpen); return }
+        if (e.code === 'KeyR') { e.preventDefault(); setScriptsModalOpen(!useWorkbenchStore.getState().scriptsModalOpen); return }
+        if (e.code === 'Comma') { e.preventDefault(); void focusOrOpenPaneKind('config'); return }
         if (e.code === 'Space') { e.preventDefault(); void toggleFloatingTerminal(); return }
-        if (k === 'z') { e.preventDefault(); void zoomPane(); return }
-        if (k === 'p') { e.preventDefault(); setPermissionDrawerOpen(true); return }
-        if (k === 'n') { e.preventDefault(); setNewWorkspaceModalOpen(true); return }
-        if (k === 'w' && snap) {
+        if (e.code === 'KeyZ') { e.preventDefault(); void zoomPane(); return }
+        if (e.code === 'KeyP') { e.preventDefault(); setPermissionDrawerOpen(true); return }
+        if (e.code === 'KeyN') { e.preventDefault(); setNewWorkspaceModalOpen(true); return }
+        if (e.code === 'KeyW' && snap) {
           const ws = snap.workspaces.find((w) => w.active)
           const tab = ws?.tabs.find((t) => t.active)
           const p = tab?.panes.find((x) => x.id === tab.activePaneId)
@@ -238,6 +270,7 @@ const WorkbenchApp: React.FC = () => {
     setScriptsModalOpen,
     toggleFloatingTerminal,
     togglePaneKind,
+    focusOrOpenPaneKind,
     splitPane,
     zoomPane,
     switchWorkspace,

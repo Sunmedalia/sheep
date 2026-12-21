@@ -389,13 +389,13 @@ func finish(tx *sql.Tx, r *Run, t *Task, d *Dispatch, res Result) error {
 
 // SupportsWorkerAgent reports whether a worker can be launched with this agent.
 func SupportsWorkerAgent(s string) bool {
-	return s == "codex" || s == "claude" || s == "dodo" || s == "gemini"
+	return s == "codex" || s == "claude" || s == "dodo" || s == "sheep" || s == "gemini"
 }
 func (r *Run) add(q Request) (*Task, error) {
 	if q.ID == "" {
 		q.ID = ID("task")
 	}
-	if q.Agent == "" {
+	if q.Agent == "" || q.Agent == "sheep" {
 		q.Agent = "dodo"
 	}
 	if q.Spec == "" {

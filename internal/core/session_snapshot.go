@@ -9,8 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"dodo/internal/agent/harness"
@@ -98,14 +96,6 @@ func (m *WorkspaceManager) ClearSessionSnapshot() error {
 		return err
 	}
 	return nil
-}
-
-// SetUIStateProvider registers an optional TUI callback supplying sidebar state
-// when snapshots are saved via RPC (e.g. `dodo mux save-session` / `restart`).
-func (m *WorkspaceManager) SetUIStateProvider(fn func() *WorkbenchUIState) {
-	m.mu.Lock()
-	m.uiStateFn = fn
-	m.mu.Unlock()
 }
 
 // DumpWorkbenchSnapshot captures the full multi-workspace state including
@@ -317,14 +307,6 @@ func (m *WorkspaceManager) SaveWorkbenchSnapshot(path string, ui *WorkbenchUISta
 	defer m.snapshotSaveMu.Unlock()
 	if strings.TrimSpace(path) == "" {
 		path = m.SessionSnapshotPath()
-	}
-	if ui == nil {
-		m.mu.RLock()
-		fn := m.uiStateFn
-		m.mu.RUnlock()
-		if fn != nil {
-			ui = fn()
-		}
 	}
 	snap := m.DumpWorkbenchSnapshot(ui)
 	if err := WriteWorkbenchSnapshotAtomic(path, snap); err != nil {
@@ -760,15 +742,11 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 		activeIdx = 0
 	}
 	m.activeWSID = createdWS[activeIdx].ID
-	// Order after the full layout (including hidden and zoomed panes) is known.
+	// Start restored sessions after the full layout is known.
 	if len(starts) > 0 {
 		jobs := make(chan func(context.Context), len(starts))
-		for _, visible := range []bool{true, false} {
-			for _, s := range starts {
-				if m.isTabVisibleLocked(s.ws, s.pane, s.tab) == visible {
-					jobs <- s.run
-				}
-			}
+		for _, s := range starts {
+			jobs <- s.run
 		}
 		close(jobs)
 		for range min(4, len(starts)) {
@@ -866,149 +844,75 @@ func (m *WorkspaceManager) RestoreWorkbenchSnapshotWithOptions(ctx context.Conte
 	return res, nil
 }
 
-// SessionAutoSaver periodically persists workbench snapshots using debouncing
-// on state changes plus a periodic fallback timer, and supports synchronous
-// pre-exit flushes.
-type SessionAutoSaver struct {
-	mgr       *WorkspaceManager
-	uiFn      func() *WorkbenchUIState
-	debounce  time.Duration
-	periodic  time.Duration
-	dirtyCh   chan struct{}
-	stopCh    chan struct{}
-	doneCh    chan struct{}
-	startOnce sync.Once
-	started   atomic.Bool
-	paused    atomic.Bool
-	stopOnce  sync.Once
-	saveMu    sync.Mutex
-}
-
-func NewSessionAutoSaver(mgr *WorkspaceManager, uiFn func() *WorkbenchUIState) *SessionAutoSaver {
-	return &SessionAutoSaver{
-		mgr:      mgr,
-		uiFn:     uiFn,
-		debounce: defaultSessionDebounce,
-		periodic: defaultSessionPeriodic,
-		dirtyCh:  make(chan struct{}, 1),
-		stopCh:   make(chan struct{}),
-		doneCh:   make(chan struct{}),
+func (m *WorkspaceManager) muxSaveSession(req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
+	path, snap, err := m.SaveWorkbenchSnapshot(req.Path, nil)
+	if err != nil {
+		return daemon.MuxSessionSnapshotResponse{}, invalidControl("save session failed: " + err.Error())
 	}
-}
-
-// SetPaused suspends or resumes automatic snapshot writes (used in
-// sessionRestore="prompt" mode so an un-restored saved snapshot is never
-// clobbered by a fresh empty workspace).
-func (s *SessionAutoSaver) SetPaused(paused bool) {
-	if s == nil {
-		return
-	}
-	s.paused.Store(paused)
-}
-
-// IsPaused reports whether automatic snapshot writes are currently suspended.
-func (s *SessionAutoSaver) IsPaused() bool {
-	if s == nil {
-		return false
-	}
-	return s.paused.Load()
-}
-
-func (s *SessionAutoSaver) Start() {
-	if s == nil {
-		return
-	}
-	s.startOnce.Do(func() {
-		s.started.Store(true)
-		go s.run()
-	})
-}
-
-func (s *SessionAutoSaver) MarkDirty() {
-	if s == nil || s.paused.Load() {
-		return
-	}
-	select {
-	case s.dirtyCh <- struct{}{}:
-	default:
-	}
-}
-
-func (s *SessionAutoSaver) SaveNow() error {
-	if s == nil || s.mgr == nil || s.paused.Load() {
-		return nil
-	}
-	s.saveMu.Lock()
-	defer s.saveMu.Unlock()
-	if s.paused.Load() {
-		return nil
-	}
-	var ui *WorkbenchUIState
-	if s.uiFn != nil {
-		ui = s.uiFn()
-	}
-	_, _, err := s.mgr.SaveWorkbenchSnapshot("", ui)
-	return err
-}
-
-func (s *SessionAutoSaver) StopWithoutFlush() {
-	if s == nil {
-		return
-	}
-	s.paused.Store(true)
-	s.stopOnce.Do(func() {
-		close(s.stopCh)
-	})
-	if s.started.Load() {
-		<-s.doneCh
-	}
-}
-
-func (s *SessionAutoSaver) StopAndFlush() error {
-	if s == nil {
-		return nil
-	}
-	s.stopOnce.Do(func() {
-		close(s.stopCh)
-	})
-	if s.started.Load() {
-		<-s.doneCh
-	}
-	if s.paused.Load() {
-		return nil
-	}
-	return s.SaveNow()
-}
-
-func (s *SessionAutoSaver) run() {
-	defer close(s.doneCh)
-	debounceTimer := time.NewTimer(time.Hour)
-	if !debounceTimer.Stop() {
-		select {
-		case <-debounceTimer.C:
-		default:
+	tabs, panes, hidden := 0, 0, 0
+	for _, ws := range snap.Workspaces {
+		tabs += len(ws.Tabs)
+		for _, t := range ws.Tabs {
+			panes += countLayoutLeaves(t.Layout)
+			hidden += len(t.HiddenPanes)
 		}
 	}
-	defer debounceTimer.Stop()
-	periodicTicker := time.NewTicker(s.periodic)
-	defer periodicTicker.Stop()
+	return daemon.MuxSessionSnapshotResponse{
+		OK:          true,
+		Path:        path,
+		Workspaces:  len(snap.Workspaces),
+		Tabs:        tabs,
+		Panes:       panes,
+		HiddenPanes: hidden,
+	}, nil
+}
 
-	for {
-		select {
-		case <-s.stopCh:
-			return
-		case <-s.dirtyCh:
-			if !debounceTimer.Stop() {
-				select {
-				case <-debounceTimer.C:
-				default:
+func (m *WorkspaceManager) muxRestoreSession(ctx context.Context, req daemon.MuxSessionSnapshotRequest) (daemon.MuxSessionSnapshotResponse, error) {
+	path := strings.TrimSpace(req.Path)
+	if path == "" {
+		path = m.SessionSnapshotPath()
+	}
+	snap, err := LoadWorkbenchSnapshot(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return daemon.MuxSessionSnapshotResponse{}, notFoundControl("no saved session snapshot found at " + path)
+		}
+		return daemon.MuxSessionSnapshotResponse{}, invalidControl(err.Error())
+	}
+	if !req.Force {
+		m.mu.RLock()
+		for _, ws := range m.workspaces {
+			for _, p := range ws.Panes {
+				if busy, reason := paneBusyForMuxLocked(p); busy {
+					m.mu.RUnlock()
+					return daemon.MuxSessionSnapshotResponse{}, busyControl("cannot restore session while " + reason + " (pass force=true to override)")
 				}
 			}
-			debounceTimer.Reset(s.debounce)
-		case <-debounceTimer.C:
-			_ = s.SaveNow()
-		case <-periodicTicker.C:
-			_ = s.SaveNow()
 		}
+		m.mu.RUnlock()
 	}
+	res, err := m.RestoreWorkbenchSnapshot(ctx, snap)
+	if err != nil {
+		return daemon.MuxSessionSnapshotResponse{}, invalidControl("restore session failed: " + err.Error())
+	}
+	return daemon.MuxSessionSnapshotResponse{
+		OK:          true,
+		Path:        path,
+		Workspaces:  res.Workspaces,
+		Tabs:        res.Tabs,
+		Panes:       res.Panes,
+		HiddenPanes: res.HiddenPanes,
+		Resumed:     res.ResumedAgent,
+		Warnings:    res.Warnings,
+	}, nil
+}
+
+func countLayoutLeaves(n *daemon.MuxLayoutNodeSpec) int {
+	if n == nil {
+		return 0
+	}
+	if n.Left != nil && n.Right != nil {
+		return countLayoutLeaves(n.Left) + countLayoutLeaves(n.Right)
+	}
+	return 1
 }

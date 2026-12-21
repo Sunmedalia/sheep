@@ -104,9 +104,6 @@ func TestModernOSC9_99_777_8AndPromptRows(t *testing.T) {
 		gotProgress[1].State != ProgressIndeterminate || gotProgress[2].State != ProgressHidden {
 		t.Fatalf("unexpected OSC 9;4 progress sequence: %+v", gotProgress)
 	}
-	if FormatOSC9Progress(ProgressInfo{State: ProgressNormal, Percent: 42}) != "\x1b]9;4;1;42\x1b\\" {
-		t.Fatalf("unexpected formatted OSC 9;4: %q", FormatOSC9Progress(ProgressInfo{State: ProgressNormal, Percent: 42}))
-	}
 
 	// OSC 9 iTerm2 notification + OSC 777 notification
 	sess.Feed([]byte("\x1b]9;Build finished\x07\x1b]777;notify;Cargo;Tests passed\x1b\\"))
@@ -135,10 +132,7 @@ func TestModernOSC9_99_777_8AndPromptRows(t *testing.T) {
 		t.Fatalf("unexpected osc99 notification: %+v", gotNotifs[2])
 	}
 
-	// OSC 8 hyperlink + ParseOSC8ID
-	if id := ParseOSC8ID("foo=1:id=link-42:bar=2"); id != "link-42" {
-		t.Fatalf("ParseOSC8ID mismatch: %q", id)
-	}
+	// OSC 8 hyperlink
 	sess.Feed([]byte("\x1b]8;id=doc1;https://example.com/docs\x1b\\Docs\x1b]8;;\x1b\\\r\n"))
 	cell := sess.VT.CellAt(0, 0)
 	if cell == nil || cell.Link.URL != "https://example.com/docs" {

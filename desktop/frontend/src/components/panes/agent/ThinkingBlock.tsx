@@ -1,9 +1,17 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Sparkles } from 'lucide-react'
 import type { GUITranscriptItem } from '../../../api/types'
 
 export const ThinkingBlock: React.FC<{ item: GUITranscriptItem }> = ({ item }) => {
   const [open, setOpen] = useState(!item.collapsed)
+  const prevCollapsedRef = useRef(item.collapsed)
+
+  useEffect(() => {
+    if (!prevCollapsedRef.current && item.collapsed) {
+      setOpen(false)
+    }
+    prevCollapsedRef.current = item.collapsed
+  }, [item.collapsed])
 
   return (
     <div

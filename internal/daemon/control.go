@@ -1,83 +1,64 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"net"
 	"time"
 
 	"dodo/internal/inbox"
 )
 
 const (
-	ActionMuxList            = "mux.list"
-	ActionMuxCapture         = "mux.capture"
-	ActionMuxSend            = "mux.send"
-	ActionMuxWait            = "mux.wait"
-	ActionMuxExec            = "mux.exec"
-	ActionMuxSplit           = "mux.split"
-	ActionMuxNewWorkspace    = "mux.new_workspace"
-	ActionMuxFocus           = "mux.focus"
-	ActionMuxZoom            = "mux.zoom"
-	ActionMuxResize          = "mux.resize"
-	ActionMuxLayout          = "mux.layout"
-	ActionMuxKillPane        = "mux.kill_pane"
-	ActionMuxKillWorkspace   = "mux.kill_workspace"
-	ActionMuxHide            = "mux.hide"
-	ActionMuxShow            = "mux.show"
-	ActionMuxToggle          = "mux.toggle"
-	ActionMuxNewTab          = "mux.new_tab"
-	ActionMuxListTabs        = "mux.list_tabs"
-	ActionMuxSwitchTab       = "mux.switch_tab"
-	ActionMuxRenameTab       = "mux.rename_tab"
-	ActionMuxKillTab         = "mux.kill_tab"
-	ActionMuxRenameWorkspace = "mux.rename_workspace"
-	ActionMuxRenamePane      = "mux.rename_pane"
-	ActionMuxRespawnPane     = "mux.respawn_pane"
-	ActionMuxSwapPane        = "mux.swap_pane"
-	ActionMuxPermissions     = "mux.permissions"
-	ActionMuxApprove         = "mux.approve"
-	ActionMuxAgent           = "mux.agent"
-	ActionMuxOpen            = "mux.open"
-	ActionMuxDumpLayout      = "mux.dump_layout"
-	ActionMuxApplyLayout     = "mux.apply_layout"
-	ActionMuxBatch           = "mux.batch"
-	ActionMuxHook            = "mux.hook"
-	ActionMuxInbox           = "mux.inbox"
-	ActionMuxGroup           = "mux.group"
-	ActionMuxSaveSession     = "mux.save_session"
-	ActionMuxRestoreSession  = "mux.restore_session"
-	ActionMuxBalanceLayout   = "mux.balance_layout"
-	ActionMuxBreakPane       = "mux.break_pane"
-	ActionMuxJoinPane        = "mux.join_pane"
-	ActionMuxSyncInput       = "mux.sync_input"
-	ActionMuxPopup           = "mux.popup"
-	ActionMuxScripts         = "mux.scripts"
-	ActionMuxRunScript       = "mux.run_script"
-	ActionMuxPrompt          = "mux.prompt"
-	ActionMuxPorts           = "mux.ports"
-	ActionMuxPS              = "mux.ps"
-	ActionGUISnapshot        = "gui.snapshot"
-	ActionGUIAgentSnapshot   = "gui.agent.snapshot"
-	ActionGUIAgentSend       = "gui.agent.send"
-	ActionGUILayoutSetRatio  = "gui.layout.set_ratio"
-	ActionGUILayoutDock      = "gui.layout.dock"
-	ActionGUIPTYInput        = "gui.pty_input"
-	ActionGUIPTYResize       = "gui.pty_resize"
-	ActionGUIPTYTab          = "gui.pty_tab"
-	ActionGUIThemes          = "gui.themes"
-	ActionGUISetTheme        = "gui.set_theme"
-	ActionGUISwitchWorkspace = "gui.switch_workspace"
-	ActionGUIDiffSnapshot    = "gui.diff.snapshot"
-	ActionGUIDiffAction      = "gui.diff.action"
-	ActionGUIGit             = "gui.git"
-	ActionGUIFilesTree        = "gui.files.tree"
-	ActionGUIFilesRead        = "gui.files.read"
-	ActionGUIFilesSearch      = "gui.files.search"
-	ActionGUIGroupSetPane     = "gui.group.set_pane"
+	ActionMuxCapture           = "mux.capture"
+	ActionMuxWait              = "mux.wait"
+	ActionMuxSplit             = "mux.split"
+	ActionMuxNewWorkspace      = "mux.new_workspace"
+	ActionMuxFocus             = "mux.focus"
+	ActionMuxZoom              = "mux.zoom"
+	ActionMuxLayout            = "mux.layout"
+	ActionMuxKillPane          = "mux.kill_pane"
+	ActionMuxKillWorkspace     = "mux.kill_workspace"
+	ActionMuxHide              = "mux.hide"
+	ActionMuxShow              = "mux.show"
+	ActionMuxToggle            = "mux.toggle"
+	ActionMuxNewTab            = "mux.new_tab"
+	ActionMuxRenameTab         = "mux.rename_tab"
+	ActionMuxKillTab           = "mux.kill_tab"
+	ActionMuxRenameWorkspace   = "mux.rename_workspace"
+	ActionMuxRenamePane        = "mux.rename_pane"
+	ActionMuxRespawnPane       = "mux.respawn_pane"
+	ActionMuxApprove           = "mux.approve"
+	ActionMuxAgent             = "mux.agent"
+	ActionMuxOpen              = "mux.open"
+	ActionMuxHook              = "mux.hook"
+	ActionMuxInbox             = "mux.inbox"
+	ActionMuxGroup             = "mux.group"
+	ActionMuxSaveSession       = "mux.save_session"
+	ActionMuxRestoreSession    = "mux.restore_session"
+	ActionMuxBalanceLayout     = "mux.balance_layout"
+	ActionMuxBreakPane         = "mux.break_pane"
+	ActionMuxSyncInput         = "mux.sync_input"
+	ActionMuxPopup             = "mux.popup"
+	ActionMuxScripts           = "mux.scripts"
+	ActionMuxRunScript         = "mux.run_script"
+	ActionMuxPS                = "mux.ps"
+	ActionGUISnapshot          = "gui.snapshot"
+	ActionGUIAgentSnapshot     = "gui.agent.snapshot"
+	ActionGUIAgentSend         = "gui.agent.send"
+	ActionGUILayoutSetRatio    = "gui.layout.set_ratio"
+	ActionGUILayoutDock        = "gui.layout.dock"
+	ActionGUIPTYInput          = "gui.pty_input"
+	ActionGUIPTYResize         = "gui.pty_resize"
+	ActionGUIPTYTab            = "gui.pty_tab"
+	ActionGUIThemes            = "gui.themes"
+	ActionGUISetTheme          = "gui.set_theme"
+	ActionGUISwitchWorkspace   = "gui.switch_workspace"
+	ActionGUIDiffSnapshot      = "gui.diff.snapshot"
+	ActionGUIDiffAction        = "gui.diff.action"
+	ActionGUIGit               = "gui.git"
+	ActionGUIFilesTree         = "gui.files.tree"
+	ActionGUIFilesRead         = "gui.files.read"
+	ActionGUIFilesSearch       = "gui.files.search"
+	ActionGUIGroupSetPane      = "gui.group.set_pane"
 	ActionGUISettingsSnapshot  = "gui.settings.snapshot"
 	ActionGUISettingsSave      = "gui.settings.save"
 	ActionGUIProviderAction    = "gui.provider.action"
@@ -1098,191 +1079,4 @@ type MuxPSResponse struct {
 	DaemonID   string               `json:"daemonId,omitempty"`
 	Root       string               `json:"root"`
 	Workspaces []MuxWorkspacePSInfo `json:"workspaces"`
-}
-
-// Control sends a single ModeControl RPC to a running Dodo daemon socket and
-// decodes its JSON response into resp (when resp is non-nil).
-func Control(ctx context.Context, sockPath, action string, req any, resp any) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	var payload json.RawMessage
-	if req != nil {
-		b, err := json.Marshal(req)
-		if err != nil {
-			return err
-		}
-		payload = b
-	}
-	conn, err := DialEndpoint(ctx, sockPath, 3*time.Second)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-
-	// Cancel blocked read immediately if ctx expires or is canceled.
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = conn.SetDeadline(time.Now())
-		case <-done:
-		}
-	}()
-	defer close(done)
-
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	}
-	hello := HelloRequest{
-		ProtocolVersion: ProtocolVersion,
-		Mode:            ModeControl,
-		ControlAction:   action,
-		ControlPayload:  payload,
-	}
-	if err := WriteJSONFrame(conn, FrameHello, hello); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return err
-	}
-	typ, raw, err := ReadFrame(conn)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return err
-	}
-	if typ != FrameWelcome {
-		return fmt.Errorf("unexpected control response frame %d", typ)
-	}
-	var welcome WelcomeResponse
-	if err := DecodeJSONFrame(raw, &welcome); err != nil {
-		return err
-	}
-	if !welcome.OK {
-		if welcome.Code != "" {
-			return &ControlError{
-				Code:    welcome.Code,
-				Message: welcome.Error,
-				Payload: welcome.ControlResult,
-			}
-		}
-		if welcome.Error != "" {
-			return errors.New(welcome.Error)
-		}
-		return errors.New("daemon control request failed")
-	}
-	if resp != nil && len(welcome.ControlResult) > 0 {
-		if err := json.Unmarshal(welcome.ControlResult, resp); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Subscribe opens a streaming ModeSubscribe connection to a running Dodo daemon
-// and invokes onEvent for every FrameEvent pushed by the server until ctx is
-// canceled, the server closes the stream, or onEvent returns an error.
-func Subscribe(ctx context.Context, sockPath string, req MuxSubscribeRequest, onEvent func(json.RawMessage) error) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	payload, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
-	conn, err := DialEndpoint(ctx, sockPath, 3*time.Second)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = conn.SetDeadline(time.Now())
-		case <-done:
-		}
-	}()
-	defer close(done)
-
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	hello := HelloRequest{
-		ProtocolVersion: ProtocolVersion,
-		Mode:            ModeSubscribe,
-		ControlPayload:  payload,
-	}
-	if err := WriteJSONFrame(conn, FrameHello, hello); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return err
-	}
-	typ, raw, err := ReadFrame(conn)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return err
-	}
-	if typ != FrameWelcome {
-		return fmt.Errorf("unexpected subscribe handshake frame %d", typ)
-	}
-	var welcome WelcomeResponse
-	if err := DecodeJSONFrame(raw, &welcome); err != nil {
-		return err
-	}
-	if !welcome.OK {
-		if welcome.Code != "" {
-			return &ControlError{
-				Code:    welcome.Code,
-				Message: welcome.Error,
-				Payload: welcome.ControlResult,
-			}
-		}
-		if welcome.Error != "" {
-			return errors.New(welcome.Error)
-		}
-		return errors.New("daemon subscribe request failed")
-	}
-
-	// Clear handshake deadline; streaming continues until ctx is canceled or server closes.
-	_ = conn.SetDeadline(time.Time{})
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	}
-	if ctx.Err() != nil {
-		return nil
-	}
-
-	for {
-		typ, evRaw, err := ReadFrame(conn)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			var netErr net.Error
-			if errors.As(err, &netErr) && netErr.Timeout() {
-				if _, hasDeadline := ctx.Deadline(); hasDeadline {
-					return context.DeadlineExceeded
-				}
-			}
-			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
-				return nil
-			}
-			return err
-		}
-		switch typ {
-		case FrameEvent:
-			if onEvent != nil {
-				if err := onEvent(evRaw); err != nil {
-					return err
-				}
-			}
-		case FrameDetach:
-			return nil
-		}
-	}
 }

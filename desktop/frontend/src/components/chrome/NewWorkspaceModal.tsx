@@ -1,13 +1,29 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { FolderGit2, FolderPlus, X } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 
 export const NewWorkspaceModal: React.FC = () => {
-  const { newWorkspaceModalOpen, setNewWorkspaceModalOpen, newWorkspace } = useWorkbenchStore()
+  const { newWorkspaceModalOpen, setNewWorkspaceModalOpen, newWorkspace } = useWorkbenchStore(
+    useShallow((s) => ({
+      newWorkspaceModalOpen: s.newWorkspaceModalOpen,
+      setNewWorkspaceModalOpen: s.setNewWorkspaceModalOpen,
+      newWorkspace: s.newWorkspace,
+    })),
+  )
   const [title, setTitle] = useState('')
   const [mode, setMode] = useState<'worktree' | 'shared'>('worktree')
   const [kind, setKind] = useState<'agent' | 'terminal'>('agent')
   const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    if (!newWorkspaceModalOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNewWorkspaceModalOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [newWorkspaceModalOpen, setNewWorkspaceModalOpen])
 
   if (!newWorkspaceModalOpen) return null
 

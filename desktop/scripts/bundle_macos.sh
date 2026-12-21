@@ -8,16 +8,34 @@ MACOS="$CONTENTS/MacOS"
 RESOURCES="$CONTENTS/Resources"
 ICON_SRC="$ROOT_DIR/desktop/assets/icon.png"
 
+SKIP_FRONTEND=0
+for arg in "$@"; do
+  case "$arg" in
+    --skip-frontend) SKIP_FRONTEND=1 ;;
+  esac
+done
+
+VERSION="0.1.13"
+if [ -f "$ROOT_DIR/VERSION" ]; then
+  VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
+fi
+BUILD_ID="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo dev)"
+
+if [ "$SKIP_FRONTEND" -eq 0 ] || [ ! -f "$ROOT_DIR/desktop/frontend/dist/index.html" ]; then
+  echo "[desktop] Building frontend..."
+  (cd "$ROOT_DIR/desktop/frontend" && pnpm build)
+fi
+
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS" "$RESOURCES"
 
-echo "[desktop] Building zero-CGO sheep-engine..."
-(cd "$ROOT_DIR" && CGO_ENABLED=0 go build -trimpath -o "$RESOURCES/sheep-engine" ./cmd/dodo)
+echo "[desktop] Building zero-CGO sheep-engine $VERSION ($BUILD_ID)..."
+(cd "$ROOT_DIR" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION} -X main.buildID=${BUILD_ID}" -o "$RESOURCES/sheep-engine" ./cmd/sheep-engine)
 
 echo "[desktop] Building Sheep Wails v3 macOS shell (private_mac_apis)..."
 (cd "$ROOT_DIR/desktop" && CGO_ENABLED=1 go build -tags private_mac_apis -trimpath -o "$MACOS/Sheep" .)
 
-cat > "$CONTENTS/Info.plist" << 'PLIST'
+cat > "$CONTENTS/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -29,9 +47,9 @@ cat > "$CONTENTS/Info.plist" << 'PLIST'
   <key>CFBundleIdentifier</key>
   <string>dev.sheep.desktop</string>
   <key>CFBundleVersion</key>
-  <string>0.1.13</string>
+  <string>${VERSION}</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.13</string>
+  <string>${VERSION}</string>
   <key>CFBundleExecutable</key>
   <string>Sheep</string>
   <key>CFBundlePackageType</key>

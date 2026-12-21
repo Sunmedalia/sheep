@@ -729,16 +729,36 @@ func TestResolveDodoBinaryAndExtractShellCommandBinary(t *testing.T) {
 		t.Fatalf("expected executable %q, got %q ok=%v", realBin, bin, ok)
 	}
 
-	// 2. Ignores transient go-build / *.test binary and falls back to PATH.
-	bin, ok = resolveDodoBinaryWith("", func() (string, error) { return "/var/folders/xx/go-build123/b001/config.test", nil }, func(string) (string, error) { return "/opt/homebrew/bin/dodo", nil })
+	// 2. Ignores transient go-build / *.test binary and falls back to PATH (preferring sheep-engine).
+	bin, ok = resolveDodoBinaryWith("", func() (string, error) { return "/var/folders/xx/go-build123/b001/config.test", nil }, func(name string) (string, error) {
+		if name == "sheep-engine" {
+			return "/opt/homebrew/bin/sheep-engine", nil
+		}
+		return "", exec.ErrNotFound
+	})
+	if !ok || bin != "sheep-engine" {
+		t.Fatalf("expected sheep-engine PATH fallback, got %q ok=%v", bin, ok)
+	}
+	bin, ok = resolveDodoBinaryWith("", func() (string, error) { return "/var/folders/xx/go-build123/b001/config.test", nil }, func(name string) (string, error) {
+		if name == "dodo" {
+			return "/opt/homebrew/bin/dodo", nil
+		}
+		return "", exec.ErrNotFound
+	})
 	if !ok || bin != "dodo" {
-		t.Fatalf("expected PATH fallback, got %q ok=%v", bin, ok)
+		t.Fatalf("expected legacy dodo PATH fallback, got %q ok=%v", bin, ok)
 	}
 
-	// 3. Falls back to unresolved "dodo" when neither executable nor PATH is available.
+	// 3. Falls back to unresolved "sheep-engine" when neither executable nor PATH is available.
 	bin, ok = resolveDodoBinaryWith("", func() (string, error) { return "/tmp/go-build999/exe/dodo", nil }, func(string) (string, error) { return "", exec.ErrNotFound })
-	if ok || bin != "dodo" {
-		t.Fatalf("expected unresolved bare dodo fallback, got %q ok=%v", bin, ok)
+	if ok || bin != "sheep-engine" {
+		t.Fatalf("expected unresolved bare sheep-engine fallback, got %q ok=%v", bin, ok)
+	}
+
+	// 3b. Prefers live non-transient os.Executable() over PATH "dodo".
+	bin, ok = resolveDodoBinaryWith("", func() (string, error) { return realBin, nil }, func(string) (string, error) { return "/opt/homebrew/bin/dodo", nil })
+	if !ok || bin != realBin {
+		t.Fatalf("expected executable %q to beat PATH dodo, got %q ok=%v", realBin, bin, ok)
 	}
 
 	// 4. Quoted paths with spaces round-trip through DodoHookCommand, ExtractShellCommandBinary, and isStandaloneDodoHookCmd.

@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   ArrowUpRight,
   Columns2,
@@ -76,7 +77,21 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
     requestConfirm,
     isDesktop,
     toast,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(
+    useShallow((s) => ({
+      splitPane: s.splitPane,
+      zoomPane: s.zoomPane,
+      hidePane: s.hidePane,
+      killPane: s.killPane,
+      breakPane: s.breakPane,
+      respawnPane: s.respawnPane,
+      renamePane: s.renamePane,
+      openContextMenu: s.openContextMenu,
+      requestConfirm: s.requestConfirm,
+      isDesktop: s.isDesktop,
+      toast: s.toast,
+    })),
+  )
   const [hoverZone, setHoverZone] = useState<DockZone | null>(null)
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState(pane.title)
@@ -191,7 +206,10 @@ export const PaneFrame: React.FC<PaneFrameProps> = ({
         e.preventDefault()
         setHoverZone(calcZone(e))
       }}
-      onDragLeave={() => setHoverZone(null)}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node)) return
+        setHoverZone(null)
+      }}
       onDrop={(e) => {
         if (!isDragTarget) return
         e.preventDefault()

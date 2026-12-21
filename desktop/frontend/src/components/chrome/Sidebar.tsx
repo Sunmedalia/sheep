@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   ArrowUpRight,
   Bot,
@@ -93,6 +94,7 @@ export const Sidebar: React.FC = () => {
     refreshGroups,
     refreshSnapshot,
     togglePaneKind,
+    focusOrOpenPaneKind,
     openFileInPane,
     openDiffFile,
     openGroupInPane,
@@ -115,7 +117,49 @@ export const Sidebar: React.FC = () => {
     openContextMenu,
     requestConfirm,
     toast,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(
+    useShallow((s) => ({
+      activeProjectId: s.activeProjectId,
+      snapshot: s.snapshot,
+      sidebarPanelOpen: s.sidebarPanelOpen,
+      sidebarWidth: s.sidebarWidth,
+      sidebarMode: s.sidebarMode,
+      zenMode: s.zenMode,
+      groupList: s.groupList,
+      diffRevision: s.diffRevision,
+      isDesktop: s.isDesktop,
+      toggleSidebarMode: s.toggleSidebarMode,
+      setSidebarWidth: s.setSidebarWidth,
+      setNewWorkspaceModalOpen: s.setNewWorkspaceModalOpen,
+      setNewGroupModalOpen: s.setNewGroupModalOpen,
+      refreshGroups: s.refreshGroups,
+      refreshSnapshot: s.refreshSnapshot,
+      togglePaneKind: s.togglePaneKind,
+      focusOrOpenPaneKind: s.focusOrOpenPaneKind,
+      openFileInPane: s.openFileInPane,
+      openDiffFile: s.openDiffFile,
+      openGroupInPane: s.openGroupInPane,
+      setTasksDrawerOpen: s.setTasksDrawerOpen,
+      setScriptsModalOpen: s.setScriptsModalOpen,
+      toggleFloatingTerminal: s.toggleFloatingTerminal,
+      switchWorkspace: s.switchWorkspace,
+      killWorkspace: s.killWorkspace,
+      renameWorkspace: s.renameWorkspace,
+      renamePane: s.renamePane,
+      newTab: s.newTab,
+      zoomPane: s.zoomPane,
+      breakPane: s.breakPane,
+      hidePane: s.hidePane,
+      showPane: s.showPane,
+      killPane: s.killPane,
+      agentOp: s.agentOp,
+      approvePermission: s.approvePermission,
+      insertCitation: s.insertCitation,
+      openContextMenu: s.openContextMenu,
+      requestConfirm: s.requestConfirm,
+      toast: s.toast,
+    })),
+  )
 
   const [expandedWS, setExpandedWS] = useState<Record<number, boolean>>({})
   const [showArchivedGroups, setShowArchivedGroups] = useState(false)
@@ -125,6 +169,13 @@ export const Sidebar: React.FC = () => {
   const [paneDraft, setPaneDraft] = useState('')
   const [panelFilter, setPanelFilter] = useState('')
   const draggingRef = useRef(false)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.()
+    }
+  }, [])
 
   // Sidebar Files Explorer state
   const [fileTree, setFileTree] = useState<GUIFilesTreeResponse | null>(null)
@@ -135,14 +186,16 @@ export const Sidebar: React.FC = () => {
   const [loadingDiff, setLoadingDiff] = useState(false)
 
   const activeWS = snapshot?.workspaces.find((w) => w.active) || snapshot?.workspaces[0]
+  const activeWSID = activeWS?.id
+  const activeWSRoot = activeWS?.root
 
   const loadFiles = useCallback(
     async (opts?: { togglePath?: string; refresh?: boolean; filterText?: string }) => {
-      if (!activeProjectId || !activeWS) return
+      if (!activeProjectId || !activeWSID) return
       setLoadingFiles(true)
       try {
         const res = await callRPC<GUIFilesTreeResponse>(activeProjectId, 'gui.files.tree', {
-          workspaceId: activeWS.id,
+          workspaceId: activeWSID,
           filter: opts?.filterText ?? (sidebarMode === 'files' ? panelFilter : ''),
           togglePath: opts?.togglePath,
           refresh: opts?.refresh,
@@ -154,16 +207,16 @@ export const Sidebar: React.FC = () => {
         setLoadingFiles(false)
       }
     },
-    [activeProjectId, activeWS, panelFilter, sidebarMode],
+    [activeProjectId, activeWSID, panelFilter, sidebarMode],
   )
 
   const loadChanges = useCallback(
     async (refresh = false) => {
-      if (!activeProjectId || !activeWS) return
+      if (!activeProjectId || !activeWSID) return
       setLoadingDiff(true)
       try {
         const res = await callRPC<GUIDiffSnapshotResponse>(activeProjectId, 'gui.diff.snapshot', {
-          workspaceId: activeWS.id,
+          workspaceId: activeWSID,
           refresh,
         })
         setDiffSnap({ ...res, files: res.files || [], issues: res.issues || [] })
@@ -173,7 +226,7 @@ export const Sidebar: React.FC = () => {
         setLoadingDiff(false)
       }
     },
-    [activeProjectId, activeWS],
+    [activeProjectId, activeWSID],
   )
 
   useEffect(() => {
@@ -181,18 +234,20 @@ export const Sidebar: React.FC = () => {
   }, [sidebarMode])
 
   useEffect(() => {
-    if (!sidebarPanelOpen || !activeProjectId || !activeWS) return
+    if (!sidebarPanelOpen || !activeProjectId || !activeWSID) return
     if (sidebarMode === 'files') {
       const id = window.setTimeout(() => void loadFiles({ filterText: panelFilter }), 120)
       return () => window.clearTimeout(id)
     }
-    if (sidebarMode === 'changes') {
-      void loadChanges(false)
-    }
     if (sidebarMode === 'groups') {
       void refreshGroups()
     }
-  }, [sidebarMode, sidebarPanelOpen, activeProjectId, activeWS?.id, panelFilter, diffRevision, loadFiles, loadChanges, refreshGroups])
+  }, [sidebarMode, sidebarPanelOpen, activeProjectId, activeWSID, activeWSRoot, panelFilter, loadFiles, refreshGroups])
+
+  useEffect(() => {
+    if (!sidebarPanelOpen || !activeProjectId || !activeWSID || sidebarMode !== 'changes') return
+    void loadChanges(false)
+  }, [sidebarMode, sidebarPanelOpen, activeProjectId, activeWSID, diffRevision, loadChanges])
 
   const allAgents = useMemo(() => {
     if (!snapshot) return []
@@ -264,6 +319,7 @@ export const Sidebar: React.FC = () => {
 
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault()
+    dragCleanupRef.current?.()
     draggingRef.current = true
     const startX = e.clientX
     const startW = sidebarWidth
@@ -273,14 +329,18 @@ export const Sidebar: React.FC = () => {
       if (!draggingRef.current) return
       setSidebarWidth(startW + (mv.clientX - startX))
     }
-    const onUp = () => {
+    const cleanup = () => {
       draggingRef.current = false
       document.body.style.userSelect = prevSelect
       window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointerup', cleanup)
+      window.removeEventListener('pointercancel', cleanup)
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null
     }
+    dragCleanupRef.current = cleanup
     window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointerup', cleanup)
+    window.addEventListener('pointercancel', cleanup)
   }
 
   const copyText = (text: string, label: string) => {
@@ -728,7 +788,7 @@ export const Sidebar: React.FC = () => {
             type="button"
             title="Settings (Alt+,)"
             aria-label="Settings"
-            onClick={() => void togglePaneKind('config')}
+            onClick={() => void focusOrOpenPaneKind('config')}
             className="w-9 h-8 rounded-[8px] flex items-center justify-center transition-colors hover:bg-[var(--rail-active)]"
             style={{ color: 'var(--rail-fg)' }}
           >
@@ -1312,10 +1372,10 @@ export const Sidebar: React.FC = () => {
             )}
           </div>
 
-          {/* Drag resize handle (double-click resets to 268px) */}
+          {/* Drag resize handle (double-click resets to 264px) */}
           <div
             onPointerDown={startResize}
-            onDoubleClick={() => setSidebarWidth(268)}
+            onDoubleClick={() => setSidebarWidth(264)}
             title="Drag to resize · Double-click to reset"
             className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-[var(--sidebar-accent)] opacity-0 hover:opacity-65 transition-opacity"
           />

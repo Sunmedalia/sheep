@@ -103,7 +103,7 @@ func TestStreamDeltaDoesNotBumpStructuralRevision(t *testing.T) {
 	if ws == nil {
 		t.Fatal("expected active workspace")
 	}
-	pane, _ := mgr.NewWorkspaceTabIn(ws.ID, PaneAgent, true)
+	pane, _ := mgr.newTabIn(ws.ID, PaneAgent, true, terminalSpawnOpts{})
 	if pane == nil || pane.Agent == nil {
 		t.Fatal("expected agent pane")
 	}

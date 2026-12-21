@@ -30,6 +30,7 @@ import type {
   OrchRunDTO,
   OrchTaskDTO,
 } from '../../api/types'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 
 type TasksViewMode = 'kanban' | 'dag' | 'diff' | 'ps' | 'workflows'
@@ -38,11 +39,11 @@ const EXAMPLE_WORKFLOW_YAML = `name: example-review
 max_parallel: 2
 tasks:
   inspect:
-    agent: dodo
+    agent: sheep
     worktree: current
     prompt: Inspect recent changes and summarize potential risks.
   verify:
-    agent: dodo
+    agent: sheep
     worktree: current
     depends_on: [inspect]
     prompt: Run unit tests and confirm everything passes.
@@ -122,7 +123,15 @@ export const TasksDrawer: React.FC = () => {
     switchWorkspace,
     focusPane,
     toast,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(useShallow((s) => ({
+    activeProjectId: s.activeProjectId,
+    tasksDrawerOpen: s.tasksDrawerOpen,
+    orchestrationRevision: s.orchestrationRevision,
+    setTasksDrawerOpen: s.setTasksDrawerOpen,
+    switchWorkspace: s.switchWorkspace,
+    focusPane: s.focusPane,
+    toast: s.toast,
+  })))
 
   const [runs, setRuns] = useState<OrchRunDTO[]>([])
   const [selectedRunId, setSelectedRunId] = useState<string>('')
@@ -144,11 +153,28 @@ export const TasksDrawer: React.FC = () => {
   const [taskWorktree, setTaskWorktree] = useState('new')
   const [taskDepends, setTaskDepends] = useState<string[]>([])
 
-  // Phase 4: Worktrees (PS) & YAML Workflows
   const [psWorkspaces, setPsWorkspaces] = useState<MuxWorkspacePSInfoDTO[]>([])
   const [wfYaml, setWfYaml] = useState(EXAMPLE_WORKFLOW_YAML)
   const [wfEveryMin, setWfEveryMin] = useState(30)
   const [wfSchedules, setWfSchedules] = useState<GUIWorkflowScheduleDTO[]>([])
+
+  useEffect(() => {
+    setDiffOutput('')
+    setEvents([])
+    setSelectedTaskId('')
+  }, [selectedRunId])
+
+  useEffect(() => {
+    if (!tasksDrawerOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setTasksDrawerOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [tasksDrawerOpen, setTasksDrawerOpen])
 
   const loadPS = useCallback(async () => {
     if (!activeProjectId) return

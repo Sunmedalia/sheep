@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react'
 import { callRPC } from '../../api/client'
+import { openExternalURL } from '../../api/desktop'
 import type {
   GroupCandidateDTO,
   GroupDispatchDTO,
@@ -30,6 +31,7 @@ import type {
   GroupResponseDTO,
   GUIPaneInfo,
 } from '../../api/types'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { ResizableSplit } from '../shared/ResizableSplit'
 
@@ -46,6 +48,25 @@ function memberStatusColor(status?: string): string {
   }
 }
 
+const markdownLinkComponents = {
+  a({ href, children, ...rest }: React.AnchorHTMLAttributes<HTMLAnchorElement>) {
+    return (
+      <a
+        {...rest}
+        href={href}
+        onClick={(e) => {
+          e.preventDefault()
+          if (href && /^https?:\/\//i.test(href)) {
+            void openExternalURL(href)
+          }
+        }}
+      >
+        {children}
+      </a>
+    )
+  },
+}
+
 export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const {
     activeProjectId,
@@ -60,7 +81,20 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     openContextMenu,
     requestConfirm,
     toast,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(useShallow((s) => ({
+    activeProjectId: s.activeProjectId,
+    groupList: s.groupList,
+    groupRevision: s.groupRevision,
+    refreshGroups: s.refreshGroups,
+    setNewGroupModalOpen: s.setNewGroupModalOpen,
+    openFileInPane: s.openFileInPane,
+    focusPane: s.focusPane,
+    pendingCitation: s.pendingCitation,
+    clearCitation: s.clearCitation,
+    openContextMenu: s.openContextMenu,
+    requestConfirm: s.requestConfirm,
+    toast: s.toast,
+  })))
 
   const [selectedGroupId, setSelectedGroupId] = useState(pane.groupId || '')
   const [group, setGroup] = useState<GroupDTO | null>(null)
@@ -99,10 +133,10 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
 
   // Keep synced when pane.groupId is updated externally (e.g. clicking sidebar group).
   useEffect(() => {
-    if (pane.groupId && pane.groupId !== selectedGroupId) {
+    if (pane.groupId) {
       setSelectedGroupId(pane.groupId)
     }
-  }, [pane.groupId, selectedGroupId])
+  }, [pane.groupId])
 
   useEffect(() => {
     void refreshGroups()
@@ -412,9 +446,16 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
           <select
             value={selectedGroupId}
             onChange={(e) => {
-              setSelectedGroupId(e.target.value)
+              const nextId = e.target.value
+              setSelectedGroupId(nextId)
               setSelectedRound(0)
               setSearchResults(null)
+              if (activeProjectId && nextId) {
+                void callRPC(activeProjectId, 'gui.group.set_pane', {
+                  target: pane.uid,
+                  groupId: nextId,
+                }).catch(() => { /* ignore */ })
+              }
             }}
             className="h-6 px-1.5 rounded text-[11.5px] font-semibold font-mono-code outline-none max-w-[160px]"
             style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
@@ -575,72 +616,70 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
       )}
 
       {/* Pinned Decisions Strip */}
-      {(decisions.length > 0 || showDecisionInput) && (
-        <div
-          className="px-3 py-1.5 shrink-0"
-          style={{
-            background: 'color-mix(in srgb, var(--accent) 8%, var(--surface))',
-            borderBottom: '1px solid var(--border)',
-          }}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setDecisionsOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-[11px] font-semibold"
-              style={{ color: 'var(--accent)' }}
-            >
-              <Pin size={11} />
-              <span>Pinned Decisions ({decisions.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowDecisionInput((v) => !v)}
-              className="text-[10.5px] hover:underline"
-              style={{ color: 'var(--muted)' }}
-            >
-              + Pin
-            </button>
-          </div>
-          {decisionsOpen && decisions.length > 0 && (
-            <div className="mt-1 flex flex-col gap-0.5 max-h-24 overflow-y-auto">
-              {decisions.map((d) => (
-                <div key={d.seq} className="text-[11.5px] flex items-start gap-1.5">
-                  <span className="font-mono-code text-[10px] opacity-70" style={{ color: 'var(--accent)' }}>
-                    #{d.code}
-                  </span>
-                  <span className="truncate">{d.body}</span>
-                </div>
-              ))}
-            </div>
-          )}
-          {showDecisionInput && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault()
-                void pinDecision(decisionInput)
-              }}
-              className="mt-1.5 flex gap-1.5"
-            >
-              <input
-                autoFocus
-                value={decisionInput}
-                onChange={(e) => setDecisionInput(e.target.value)}
-                placeholder="Authoritative human decision..."
-                className="flex-1 h-7 px-2 rounded text-[11.5px] outline-none"
-                style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
-              />
-              <button
-                type="submit"
-                className="h-7 px-2.5 rounded text-[11px] font-semibold"
-                style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
-              >
-                Pin
-              </button>
-            </form>
-          )}
+      <div
+        className="px-3 py-1.5 shrink-0"
+        style={{
+          background: 'color-mix(in srgb, var(--accent) 8%, var(--surface))',
+          borderBottom: '1px solid var(--border)',
+        }}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setDecisionsOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 text-[11px] font-semibold"
+            style={{ color: 'var(--accent)' }}
+          >
+            <Pin size={11} />
+            <span>Pinned Decisions ({decisions.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowDecisionInput((v) => !v)}
+            className="text-[10.5px] hover:underline"
+            style={{ color: 'var(--muted)' }}
+          >
+            + Pin
+          </button>
         </div>
-      )}
+        {decisionsOpen && decisions.length > 0 && (
+          <div className="mt-1 flex flex-col gap-0.5 max-h-24 overflow-y-auto">
+            {decisions.map((d) => (
+              <div key={d.seq} className="text-[11.5px] flex items-start gap-1.5">
+                <span className="font-mono-code text-[10px] opacity-70" style={{ color: 'var(--accent)' }}>
+                  #{d.code}
+                </span>
+                <span className="truncate">{d.body}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        {showDecisionInput && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              void pinDecision(decisionInput)
+            }}
+            className="mt-1.5 flex gap-1.5"
+          >
+            <input
+              autoFocus
+              value={decisionInput}
+              onChange={(e) => setDecisionInput(e.target.value)}
+              placeholder="Authoritative human decision..."
+              className="flex-1 h-7 px-2 rounded text-[11.5px] outline-none"
+              style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+            />
+            <button
+              type="submit"
+              className="h-7 px-2.5 rounded text-[11px] font-semibold"
+              style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+            >
+              Pin
+            </button>
+          </form>
+        )}
+      </div>
 
       {/* Active dispatches banner */}
       {dispatches.length > 0 && (
@@ -808,7 +847,7 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                       )}
 
                       <div className="dodo-md">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.body}</ReactMarkdown>
+                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownLinkComponents}>{m.body}</ReactMarkdown>
                       </div>
                     </div>
                   )
@@ -851,7 +890,7 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                         <div className="text-[10.5px] font-mono-code font-semibold mb-1" style={{ color: 'var(--accent)' }}>
                           Prompt · @{m.senderAlias} #{m.code}
                         </div>
-                        <div className="dodo-md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.body}</ReactMarkdown></div>
+                        <div className="dodo-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownLinkComponents}>{m.body}</ReactMarkdown></div>
                       </div>
                     ))}
                     {/* Side-by-side agent responses */}
@@ -878,7 +917,7 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                               </span>
                             </div>
                             <div className="dodo-md overflow-x-auto">
-                              <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.body}</ReactMarkdown>
+                              <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownLinkComponents}>{m.body}</ReactMarkdown>
                             </div>
                           </div>
                         ))}

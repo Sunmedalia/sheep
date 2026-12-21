@@ -1,5 +1,3 @@
-import type { GlassMaterial } from './types'
-
 export interface DesktopConfig {
   isDesktop: boolean
   platform: string
@@ -23,11 +21,20 @@ let cachedConfig: DesktopConfig = DEFAULT_DESKTOP_CONFIG
 export async function initDesktopBridge(): Promise<DesktopConfig> {
   try {
     const res = await fetch('/__dodo_desktop/config', { cache: 'no-store' })
-    if (!res.ok) return DEFAULT_DESKTOP_CONFIG
+    if (!res.ok) {
+      cachedConfig = DEFAULT_DESKTOP_CONFIG
+      return DEFAULT_DESKTOP_CONFIG
+    }
     const ct = res.headers.get('content-type') || ''
-    if (!ct.includes('application/json')) return DEFAULT_DESKTOP_CONFIG
+    if (!ct.includes('application/json')) {
+      cachedConfig = DEFAULT_DESKTOP_CONFIG
+      return DEFAULT_DESKTOP_CONFIG
+    }
     const data = (await res.json()) as Partial<DesktopConfig>
-    if (!data.isDesktop || !data.baseUrl) return DEFAULT_DESKTOP_CONFIG
+    if (!data.isDesktop || !data.baseUrl) {
+      cachedConfig = DEFAULT_DESKTOP_CONFIG
+      return DEFAULT_DESKTOP_CONFIG
+    }
     cachedConfig = {
       isDesktop: true,
       platform: data.platform || 'darwin',
@@ -39,6 +46,7 @@ export async function initDesktopBridge(): Promise<DesktopConfig> {
     document.documentElement.setAttribute('data-desktop', cachedConfig.platform)
     return cachedConfig
   } catch {
+    cachedConfig = DEFAULT_DESKTOP_CONFIG
     return DEFAULT_DESKTOP_CONFIG
   }
 }
@@ -65,15 +73,6 @@ export function setDesktopAppearance(isLight: boolean): void {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ isLight }),
-  }).catch(() => {})
-}
-
-export function setDesktopMaterial(material: GlassMaterial): void {
-  if (!cachedConfig.isDesktop) return
-  void fetch('/__dodo_desktop/material', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ material }),
   }).catch(() => {})
 }
 

@@ -1,4 +1,4 @@
-import { setDesktopAppearance, setDesktopMaterial } from '../api/desktop'
+import { getDesktopConfig, setDesktopAppearance } from '../api/desktop'
 import type { DensityMode, GlassMaterial, GUIThemeDTO } from '../api/types'
 
 export const DEFAULT_MIST_NAVY_THEME: GUIThemeDTO = {
@@ -130,8 +130,8 @@ export function themeToCSSVars(theme: GUIThemeDTO): Record<string, string> {
     '--topbar-border': theme.topbarBorder || theme.border,
     '--topbar-active': theme.topbarActiveBg || theme.raised,
   }
-  theme.ansi.forEach((c, i) => {
-    vars[`--ansi-${i}`] = c
+  theme.ansi.forEach((hex, idx) => {
+    vars[`--ansi-${idx}`] = hex
   })
   return vars
 }
@@ -172,7 +172,6 @@ export function loadSavedDensity(): DensityMode {
 
 export function applyMaterial(material: GlassMaterial): void {
   document.documentElement.setAttribute('data-material', material)
-  setDesktopMaterial(material)
   try {
     localStorage.setItem('dodo-gui-material', material)
   } catch {
@@ -180,16 +179,21 @@ export function applyMaterial(material: GlassMaterial): void {
   }
 }
 
-export function loadSavedMaterial(isDesktop = false): GlassMaterial {
+export function loadSavedMaterial(): GlassMaterial {
+  const cfg = getDesktopConfig()
+  const forceNoLG = cfg.isDesktop && !cfg.supportsLiquidGlass
   try {
     const raw = localStorage.getItem('dodo-gui-material')
-    if (raw === 'liquid-glass' || raw === 'frosted' || raw === 'solid') {
+    if (raw === 'liquid-glass') {
+      return forceNoLG ? 'frosted' : 'liquid-glass'
+    }
+    if (raw === 'frosted' || raw === 'solid') {
       return raw
     }
   } catch {
     // ignore
   }
-  return isDesktop ? 'liquid-glass' : 'liquid-glass'
+  return forceNoLG ? 'frosted' : 'liquid-glass'
 }
 
 function hexToRgba(hex: string, alpha: number): string {

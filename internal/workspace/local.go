@@ -13,7 +13,6 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"dodo/internal/config"
 	gitservice "dodo/internal/git"
 	"dodo/internal/search"
 	"dodo/internal/terminal"
@@ -555,17 +554,6 @@ func (l *LocalBackend) StartTerminal(_ context.Context, shell, dir string, w, h 
 
 func (l *LocalBackend) StartTerminalWithOptions(_ context.Context, opts terminal.StartOptions) (*terminal.Session, error) {
 	return terminal.StartWithOptions(opts)
-}
-
-func (l *LocalBackend) Doctor(ctx context.Context, cfg config.Config) (string, error) {
-	return l.DoctorWithOptions(ctx, cfg, config.DoctorOptions{})
-}
-
-func (l *LocalBackend) DoctorWithOptions(ctx context.Context, cfg config.Config, opts config.DoctorOptions) (string, error) {
-	if opts.Resolver == nil {
-		opts.Resolver = l.resolverFor(ctx)
-	}
-	return config.DoctorWithOptions(cfg, opts), nil
 }
 
 func (l *LocalBackend) LookPath(ctx context.Context, command string) (string, error) {

@@ -723,8 +723,9 @@ func (m *WorkspaceManager) guiHookAction(req daemon.GUIHookActionRequest) (daemo
 		norm, _ := config.NormalizeHookAgentID(req.AgentID)
 		insp := config.InspectExternalHook(norm, settingsPath)
 		hookBin, binFound := config.ResolveHookBinary(norm, "")
-		ok := insp.Installed && !insp.NeedsRepair && binFound
-		summary := "Hook is healthy and ready"
+		bridgeReady := m.HookBridgeURL() != ""
+		ok := insp.Installed && !insp.NeedsRepair && binFound && bridgeReady
+		summary := "Hook is healthy and ready (HTTP bridge active)"
 		switch {
 		case !insp.Installed:
 			summary = "Hook is not installed yet"
@@ -732,6 +733,8 @@ func (m *WorkspaceManager) guiHookAction(req daemon.GUIHookActionRequest) (daemo
 			summary = "Hook is installed but needs repair"
 		case !binFound:
 			summary = fmt.Sprintf("Hook installed, but binary %q was not found in PATH", hookBin)
+		case !bridgeReady:
+			summary = "Hook installed, but Sheep HTTP hook bridge is not active"
 		}
 		resp.TestResult = &daemon.GUIHookTestResult{
 			AgentID:       norm,

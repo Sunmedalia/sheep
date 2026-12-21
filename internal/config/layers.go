@@ -268,7 +268,7 @@ var (
 		"theme", "agentReview", "nativeAgent",
 	}
 	themeAllowlist = []string{
-		"name", "mode", "dark", "light", "background", "foreground", "accent", "syntax",
+		"name", "gui", "mode", "dark", "light", "background", "foreground", "accent", "syntax",
 		"success", "warning", "danger", "info",
 		"diffAddBg", "diffAddFg", "diffDelBg", "diffDelFg",
 		"surface", "raised", "chromeBg", "muted", "disabled", "border", "selection",
@@ -785,7 +785,6 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 
 	// Preserve existing maps before scalar unmarshal so project layer deep-merges instead of wiping.
 	prevTools := cloneStrMap(c.Tools)
-	prevKeybindings := cloneStrMap(c.Keybindings)
 	prevWorktree := c.Worktree.Clone()
 	prevScripts := cloneScriptsMap(c.Scripts)
 	prevAgents := cloneAgentsMap(c.Agents)
@@ -815,22 +814,6 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 			c.Tools = merged
 		} else {
 			c.Tools = prevTools
-		}
-		if _, raw, ok := findKey(rawMap, "keybindings"); ok {
-			var projKB map[string]string
-			if err := json.Unmarshal(raw, &projKB); err != nil {
-				return fmt.Errorf("keybindings: %w", err)
-			}
-			merged := cloneStrMap(prevKeybindings)
-			if merged == nil {
-				merged = map[string]string{}
-			}
-			for k, v := range projKB {
-				merged[k] = v
-			}
-			c.Keybindings = merged
-		} else {
-			c.Keybindings = prevKeybindings
 		}
 		if _, raw, ok := findKey(rawMap, "agentReview"); ok {
 			merged := prevReview
@@ -1145,14 +1128,6 @@ func applyEnvLayer(c *Config) {
 		c.DefaultAgent = defAgent
 		c.Sources["defaultAgent"] = SourceEnv
 	}
-	if icons := strings.TrimSpace(os.Getenv("DODO_ACTIVITY_ICONS")); icons != "" {
-		if ValidActivityIconMode(icons) {
-			c.ActivityIcons = icons
-			c.Sources["activityIcons"] = SourceEnv
-		} else {
-			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("ignoring invalid DODO_ACTIVITY_ICONS=%q", icons))
-		}
-	}
 }
 
 func applyCLILayer(c *Config, cli *CLIOverrides) {
@@ -1209,9 +1184,6 @@ func finalizeLoadedConfig(c *Config) error {
 	if err := ValidateGroupPresets(c.GroupPresets); err != nil {
 		return err
 	}
-	if !ValidActivityIconMode(c.ActivityIcons) {
-		return fmt.Errorf("activityIcons must be auto, nerd, unicode, or ascii")
-	}
 	if !ValidDesktopNotificationMode(c.DesktopNotifications) {
 		return fmt.Errorf("desktopNotifications must be auto, always, or off")
 	}
@@ -1231,22 +1203,6 @@ func finalizeLoadedConfig(c *Config) error {
 		c.SessionRestore = strings.ToLower(strings.TrimSpace(c.SessionRestore))
 	default:
 		return fmt.Errorf("sessionRestore must be auto, prompt, or off")
-	}
-	switch strings.ToLower(strings.TrimSpace(c.WindowSizePolicy)) {
-	case "", "smallest":
-		c.WindowSizePolicy = "smallest"
-	case "latest":
-		c.WindowSizePolicy = "latest"
-	default:
-		return fmt.Errorf("windowSizePolicy must be smallest or latest")
-	}
-	switch strings.ToLower(strings.TrimSpace(c.MultiClientMode)) {
-	case "", "mirror":
-		c.MultiClientMode = "mirror"
-	case "independent":
-		c.MultiClientMode = "independent"
-	default:
-		return fmt.Errorf("multiClientMode must be mirror or independent")
 	}
 	if err := validateToolsMap("tools", c.Tools); err != nil {
 		return err

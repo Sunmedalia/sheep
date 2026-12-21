@@ -3,7 +3,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -18,9 +17,6 @@ func TestLoadDefaultWhenMissing(t *testing.T) {
 	}
 	if c.TerminalScrollback != 10000 {
 		t.Fatalf("expected default scrollback 10000, got %d", c.TerminalScrollback)
-	}
-	if !c.MouseCapture {
-		t.Fatalf("expected MouseCapture default true")
 	}
 	if len(c.Agents) != 0 {
 		t.Fatalf("expected no built-in ACP agents populated by default, got %+v", c.Agents)
@@ -68,18 +64,5 @@ func TestLoadRejectsInvalidScrollback(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil {
 		t.Fatal("expected error for invalid terminalScrollback")
-	}
-}
-
-func TestDoctorOutput(t *testing.T) {
-	out := Doctor(Default())
-	if !strings.Contains(out, "dodo environment check") {
-		t.Fatalf("unexpected doctor output: %s", out)
-	}
-	if !strings.Contains(out, "dodo (built-in agent):") || !strings.Contains(out, "Configured LLM Providers:") {
-		t.Fatalf("missing expected doctor sections: %s", out)
-	}
-	if strings.Contains(out, "External ACP Agents:") {
-		t.Fatalf("expected External ACP Agents section removed from doctor output: %s", out)
 	}
 }

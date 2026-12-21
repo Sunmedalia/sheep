@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Search } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import type { DensityMode } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 
@@ -32,6 +33,7 @@ export const CommandPalette: React.FC = () => {
     saveSession,
     restoreSession,
     togglePaneKind,
+    focusOrOpenPaneKind,
     splitPane,
     applyLayoutPreset,
     setTheme,
@@ -41,7 +43,38 @@ export const CommandPalette: React.FC = () => {
     toggleSidebar,
     setPermissionDrawerOpen,
     zoomPane,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(
+    useShallow((s) => ({
+      commandPaletteOpen: s.commandPaletteOpen,
+      setCommandPaletteOpen: s.setCommandPaletteOpen,
+      snapshot: s.snapshot,
+      projects: s.projects,
+      themes: s.themes,
+      selectProject: s.selectProject,
+      switchWorkspace: s.switchWorkspace,
+      setNewWorkspaceModalOpen: s.setNewWorkspaceModalOpen,
+      setQuickOpenModalOpen: s.setQuickOpenModalOpen,
+      setNewGroupModalOpen: s.setNewGroupModalOpen,
+      setTasksDrawerOpen: s.setTasksDrawerOpen,
+      setScriptsModalOpen: s.setScriptsModalOpen,
+      toggleFloatingTerminal: s.toggleFloatingTerminal,
+      toggleSyncInput: s.toggleSyncInput,
+      balanceLayout: s.balanceLayout,
+      saveSession: s.saveSession,
+      restoreSession: s.restoreSession,
+      togglePaneKind: s.togglePaneKind,
+      focusOrOpenPaneKind: s.focusOrOpenPaneKind,
+      splitPane: s.splitPane,
+      applyLayoutPreset: s.applyLayoutPreset,
+      setTheme: s.setTheme,
+      setPreviewTheme: s.setPreviewTheme,
+      setDensity: s.setDensity,
+      toggleZenMode: s.toggleZenMode,
+      toggleSidebar: s.toggleSidebar,
+      setPermissionDrawerOpen: s.setPermissionDrawerOpen,
+      zoomPane: s.zoomPane,
+    })),
+  )
 
   const [query, setQuery] = useState('')
   const [cursor, setCursor] = useState(0)
@@ -67,7 +100,7 @@ export const CommandPalette: React.FC = () => {
       { id: 'pane-inbox', category: 'Pane', label: 'Toggle Inbox', hint: 'Alt+I', run: () => void togglePaneKind('inbox') },
       { id: 'tasks-drawer', category: 'Tasks', label: 'Open Tasks & Orchestration Drawer', hint: 'Alt+T', run: () => setTasksDrawerOpen(true) },
       { id: 'scripts-modal', category: 'Scripts', label: 'Run Project Script', hint: 'Alt+R', run: () => setScriptsModalOpen(true) },
-      { id: 'pane-settings', category: 'Settings', label: 'Open Settings (Providers, MCP, Skills, Hooks, Themes)', hint: 'Alt+,', run: () => void togglePaneKind('config') },
+      { id: 'pane-settings', category: 'Settings', label: 'Open Settings (Providers, MCP, Skills, Hooks, Themes)', hint: 'Alt+,', run: () => void focusOrOpenPaneKind('config') },
       { id: 'floating-term', category: 'Terminal', label: 'Toggle Floating Terminal', hint: 'Alt+Space', run: () => void toggleFloatingTerminal() },
       { id: 'sync-input', category: 'Terminal', label: 'Toggle Sync Input (broadcast typing)', run: () => void toggleSyncInput() },
       { id: 'layout-balance', category: 'Layout', label: 'Balance Split Ratios', run: () => void balanceLayout() },
@@ -187,10 +220,11 @@ export const CommandPalette: React.FC = () => {
   }, [query])
 
   useEffect(() => {
+    if (!commandPaletteOpen) return
     const cur = filtered[cursor]
     if (cur?.onPreview) cur.onPreview()
     else setPreviewTheme(null)
-  }, [cursor, filtered, setPreviewTheme])
+  }, [commandPaletteOpen, cursor, filtered, setPreviewTheme])
 
   if (!commandPaletteOpen) return null
 

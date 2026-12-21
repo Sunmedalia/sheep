@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -55,115 +56,150 @@ func resolveInitialDir() string {
 	return "."
 }
 
+func engineExeName() string {
+	if runtime.GOOS == "windows" {
+		return "sheep-engine.exe"
+	}
+	return "sheep-engine"
+}
+
 func locateEngineBinary() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
 	exeDir := filepath.Dir(exe)
+	name := engineExeName()
 	candidates := []string{
-		filepath.Join(exeDir, "..", "Resources", "sheep-engine"),
-		filepath.Join(exeDir, "sheep-engine"),
-		filepath.Join(exeDir, "..", "Resources", "dodo-engine"),
-		filepath.Join(exeDir, "dodo-engine"),
-		filepath.Join(exeDir, "dodo"),
-		filepath.Join(exeDir, "..", "..", "dodo"),
+		filepath.Join(exeDir, "..", "Resources", name),
+		filepath.Join(exeDir, name),
+		filepath.Join(exeDir, "..", "..", name),
 	}
 	for _, c := range candidates {
 		if st, serr := os.Stat(c); serr == nil && !st.IsDir() {
 			return filepath.Clean(c), nil
 		}
 	}
-	if p, lerr := exec.LookPath("dodo"); lerr == nil {
+	if p, lerr := exec.LookPath(name); lerr == nil {
 		return p, nil
 	}
-	return "", fmt.Errorf("could not locate sheep-engine binary alongside %s", exe)
+	return "", fmt.Errorf("could not locate %s binary alongside %s", name, exe)
 }
 
-func startEngine(enginePath, initialDir string) (*exec.Cmd, engineReadyLine, error) {
+func startEngine(enginePath, initialDir string) (*exec.Cmd, io.WriteCloser, engineReadyLine, error) {
 	cmd := exec.Command(
 		enginePath,
 		"--desktop-engine",
-		"--no-daemon",
-		"--multi-direct",
+		"--watch-stdin",
 		"--json-ready",
 		"--addr", "127.0.0.1:0",
 		"--desktop-origin", "wails://localhost,wails://wails.localhost,http://wails.localhost,https://wails.localhost,null",
 		initialDir,
 	)
 	cmd.Stderr = os.Stderr
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, nil, engineReadyLine{}, err
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, engineReadyLine{}, err
+		_ = stdinPipe.Close()
+		return nil, nil, engineReadyLine{}, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, engineReadyLine{}, err
+		_ = stdinPipe.Close()
+		return nil, nil, engineReadyLine{}, err
 	}
 
 	readyCh := make(chan engineReadyLine, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		scanner := bufio.NewScanner(stdout)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if strings.HasPrefix(line, "{") && strings.Contains(line, `"addr"`) {
+		reader := bufio.NewReaderSize(stdout, 64*1024)
+		for {
+			line, rerr := reader.ReadString('\n')
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "{") && strings.Contains(trimmed, `"addr"`) {
 				var ready engineReadyLine
-				if uerr := json.Unmarshal([]byte(line), &ready); uerr == nil && ready.Addr != "" && ready.Token != "" {
+				if uerr := json.Unmarshal([]byte(trimmed), &ready); uerr == nil && ready.Addr != "" && ready.Token != "" {
 					readyCh <- ready
-					// Continue draining stdout to avoid blocking child process writes.
-					for scanner.Scan() {
-					}
+					// Continue draining stdout without line-length limits.
+					_, _ = io.Copy(io.Discard, reader)
 					return
 				}
 			}
-		}
-		if serr := scanner.Err(); serr != nil {
-			errCh <- serr
-		} else {
-			errCh <- fmt.Errorf("sheep-engine exited before reporting ready state")
+			if rerr != nil {
+				if rerr == io.EOF {
+					errCh <- fmt.Errorf("sheep-engine exited before reporting ready state")
+				} else {
+					errCh <- rerr
+				}
+				return
+			}
 		}
 	}()
 
 	select {
 	case ready := <-readyCh:
-		return cmd, ready, nil
+		return cmd, stdinPipe, ready, nil
 	case err := <-errCh:
+		_ = stdinPipe.Close()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return nil, engineReadyLine{}, err
+		return nil, nil, engineReadyLine{}, err
 	case <-time.After(15 * time.Second):
+		_ = stdinPipe.Close()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return nil, engineReadyLine{}, fmt.Errorf("timed out waiting for sheep-engine startup")
+		return nil, nil, engineReadyLine{}, fmt.Errorf("timed out waiting for sheep-engine startup")
 	}
 }
 
+func stopEngine(cmd *exec.Cmd, stdinPipe io.WriteCloser) {
+	if stdinPipe != nil {
+		_ = stdinPipe.Close()
+	}
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	if runtime.GOOS != "windows" {
+		_ = cmd.Process.Signal(os.Interrupt)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+	}
+}
+
+func decodeLimitedJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	dec := json.NewDecoder(r.Body)
+	return dec.Decode(dst)
+}
+
 func main() {
+	if err := runApp(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func runApp() error {
 	enginePath, err := locateEngineBinary()
 	if err != nil {
-		log.Fatalf("locate engine: %v", err)
+		return fmt.Errorf("locate engine: %w", err)
 	}
 	initialDir := resolveInitialDir()
-	engineCmd, ready, err := startEngine(enginePath, initialDir)
+	engineCmd, stdinPipe, ready, err := startEngine(enginePath, initialDir)
 	if err != nil {
-		log.Fatalf("start sheep-engine: %v", err)
+		return fmt.Errorf("start sheep-engine: %w", err)
 	}
-	defer func() {
-		if engineCmd.Process != nil {
-			_ = engineCmd.Process.Signal(os.Interrupt)
-			done := make(chan struct{})
-			go func() {
-				_ = engineCmd.Wait()
-				close(done)
-			}()
-			select {
-			case <-done:
-			case <-time.After(2 * time.Second):
-				_ = engineCmd.Process.Kill()
-				<-done
-			}
-		}
-	}()
+	defer stopEngine(engineCmd, stdinPipe)
 
 	baseURL := "http://" + ready.Addr
 	wsBaseURL := "ws://" + ready.Addr
@@ -219,36 +255,60 @@ func main() {
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "path": selected})
 				return
 			case "/__dodo_desktop/appearance":
+				if r.Method != http.MethodPost {
+					http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+					return
+				}
 				var body struct {
 					IsLight bool `json:"isLight"`
 				}
-				_ = json.NewDecoder(r.Body).Decode(&body)
+				if derr := decodeLimitedJSON(w, r, &body); derr != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid JSON body"})
+					return
+				}
 				setNativeAppearance(body.IsLight)
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 				return
 			case "/__dodo_desktop/badge":
+				if r.Method != http.MethodPost {
+					http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+					return
+				}
 				var body struct {
 					Count int `json:"count"`
 				}
-				_ = json.NewDecoder(r.Body).Decode(&body)
+				if derr := decodeLimitedJSON(w, r, &body); derr != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid JSON body"})
+					return
+				}
 				setDockBadge(body.Count)
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 				return
-			case "/__dodo_desktop/material":
-				var body struct {
-					Material string `json:"material"`
-				}
-				_ = json.NewDecoder(r.Body).Decode(&body)
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "material": body.Material})
-				return
 			case "/__dodo_desktop/open-external":
+				if r.Method != http.MethodPost {
+					http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+					return
+				}
 				var body struct {
 					URL string `json:"url"`
 				}
-				_ = json.NewDecoder(r.Body).Decode(&body)
+				if derr := decodeLimitedJSON(w, r, &body); derr != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid JSON body"})
+					return
+				}
 				u := strings.TrimSpace(body.URL)
-				if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
-					_ = app.Browser.OpenURL(u)
+				if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "only http and https URLs are allowed"})
+					return
+				}
+				if berr := app.Browser.OpenURL(u); berr != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": berr.Error()})
+					return
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 				return
@@ -260,17 +320,24 @@ func main() {
 				var body struct {
 					Path string `json:"path"`
 				}
-				_ = json.NewDecoder(r.Body).Decode(&body)
+				if derr := decodeLimitedJSON(w, r, &body); derr != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid JSON body"})
+					return
+				}
 				p := strings.TrimSpace(body.Path)
 				if p == "" {
+					w.WriteHeader(http.StatusBadRequest)
 					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "path is required"})
 					return
 				}
 				if _, serr := os.Stat(p); serr != nil {
+					w.WriteHeader(http.StatusBadRequest)
 					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": serr.Error()})
 					return
 				}
 				if rerr := revealInFinder(p); rerr != nil {
+					w.WriteHeader(http.StatusInternalServerError)
 					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": rerr.Error()})
 					return
 				}
@@ -316,7 +383,6 @@ func main() {
 		},
 	})
 
-	// Native macOS menu bar (Copy/Paste/Undo/Redo + studio shortcuts).
 	menu := app.NewMenu()
 	if runtime.GOOS == "darwin" {
 		appMenu := menu.AddSubmenu("Sheep")
@@ -351,7 +417,9 @@ func main() {
 	viewMenu.Add("Floating Terminal").SetAccelerator("Alt+Space").OnClick(func(*application.Context) { emitAction("toggle-floating") })
 	viewMenu.AddSeparator()
 	glassMenu := viewMenu.AddSubmenu("Glass Material")
-	glassMenu.Add("Liquid Glass").OnClick(func(*application.Context) { emitAction("material:liquid-glass") })
+	if desktopCfg.SupportsLiquidGlass {
+		glassMenu.Add("Liquid Glass").OnClick(func(*application.Context) { emitAction("material:liquid-glass") })
+	}
 	glassMenu.Add("Frosted").OnClick(func(*application.Context) { emitAction("material:frosted") })
 	glassMenu.Add("Solid").OnClick(func(*application.Context) { emitAction("material:solid") })
 	viewMenu.AddSeparator()
@@ -384,7 +452,5 @@ func main() {
 		},
 	})
 
-	if err := app.Run(); err != nil {
-		log.Fatal(err)
-	}
+	return app.Run()
 }

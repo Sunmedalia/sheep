@@ -11,7 +11,7 @@ export type EventsMessage =
 export interface EventsClientOptions {
   projectId: string
   onMessage: (msg: EventsMessage) => void
-  onStatus: (status: 'connected' | 'reconnecting' | 'disconnected') => void
+  onStatus: (status: 'connected' | 'reconnecting' | 'disconnected', isReconnect?: boolean) => void
 }
 
 export function connectEventsWS(opts: EventsClientOptions): () => void {
@@ -19,6 +19,7 @@ export function connectEventsWS(opts: EventsClientOptions): () => void {
   let ws: WebSocket | null = null
   let timer: number | null = null
   let attempt = 0
+  let everOpened = false
 
   const cfg = getDesktopConfig()
   const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -33,11 +34,18 @@ export function connectEventsWS(opts: EventsClientOptions): () => void {
     ws = new WebSocket(url)
 
     ws.onopen = () => {
+      if (closed) {
+        ws?.close()
+        return
+      }
+      const isReconnect = everOpened
+      everOpened = true
       attempt = 0
-      opts.onStatus('connected')
+      opts.onStatus('connected', isReconnect)
     }
 
     ws.onmessage = (ev) => {
+      if (closed) return
       try {
         const msg = JSON.parse(String(ev.data)) as EventsMessage
         opts.onMessage(msg)

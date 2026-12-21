@@ -43,23 +43,6 @@
   --topbar-border: #233657;
   --topbar-active: #213558;
 
-  --ansi-0: #182234;
-  --ansi-1: #c42b3b;
-  --ansi-2: #157a4b;
-  --ansi-3: #945000;
-  --ansi-4: #1e56b8;
-  --ansi-5: #7a3eb1;
-  --ansi-6: #0e6b78;
-  --ansi-7: #4e5b70;
-  --ansi-8: #5c697e;
-  --ansi-9: #a6202e;
-  --ansi-10: #10603a;
-  --ansi-11: #7a4200;
-  --ansi-12: #174696;
-  --ansi-13: #642e96;
-  --ansi-14: #0a5863;
-  --ansi-15: #24324a;
-
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", "Maple Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
@@ -71,16 +54,12 @@
   --rail-w: 48px;
   --ui-fs: 13px;
   --ui-fs-sm: 11.5px;
-  --pad-x: 12px;
-  --pad-y: 9px;
-  --gap: 8px;
   --msg-pad: 12px 16px;
   --msg-gap: 14px;
   --radius: 11px;
   --radius-sm: 7px;
   --radius-pane: 12px;
   --radius-modal: 16px;
-  --radius-pill: 999px;
 
   /* Studio material tokens */
   --shell-bg: var(--canvas-bg);
@@ -90,7 +69,6 @@
   --glass-pane: color-mix(in srgb, var(--surface) 92%, transparent);
   --glass-pane-header: color-mix(in srgb, var(--raised) 86%, transparent);
   --glass-sheet: color-mix(in srgb, var(--surface) 94%, transparent);
-  --glass-pill: color-mix(in srgb, var(--raised) 88%, transparent);
   --glass-composer: color-mix(in srgb, var(--surface) 96%, transparent);
   --glass-border: color-mix(in srgb, var(--fg) 11%, transparent);
   --glass-border-strong: color-mix(in srgb, var(--fg) 18%, transparent);
@@ -155,7 +133,6 @@
   --glass-pane: var(--surface);
   --glass-pane-header: var(--raised);
   --glass-sheet: var(--surface);
-  --glass-pill: var(--raised);
   --glass-composer: var(--surface);
   --glass-border: var(--border);
   --glass-border-strong: var(--border);
@@ -175,9 +152,6 @@
   --rail-w: 44px;
   --ui-fs: 12px;
   --ui-fs-sm: 10.5px;
-  --pad-x: 9px;
-  --pad-y: 6px;
-  --gap: 6px;
   --msg-pad: 9px 12px;
   --msg-gap: 10px;
   --radius: 9px;
@@ -194,9 +168,6 @@
   --rail-w: 52px;
   --ui-fs: 14px;
   --ui-fs-sm: 12px;
-  --pad-x: 14px;
-  --pad-y: 11px;
-  --gap: 10px;
   --msg-pad: 15px 18px;
   --msg-gap: 16px;
   --radius: 13px;
@@ -287,22 +258,6 @@ body,
   background: var(--canvas-bg);
 }
 
-/* Legacy chrome aliases kept for modals/drawers */
-.dodo-glass-chrome {
-  background: var(--glass-chrome);
-  color: var(--topbar-fg);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-}
-
-.dodo-glass-sidebar {
-  background: var(--glass-sidebar);
-  color: var(--sidebar-fg);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border-right: 1px solid var(--sidebar-border);
-}
-
 .dodo-glass-pane {
   background: var(--glass-pane);
   color: var(--fg);
@@ -347,12 +302,6 @@ body,
   border-radius: var(--radius-modal);
   box-shadow: var(--sheet-shadow), var(--glass-specular);
   animation: dodo-pop-in 165ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.dodo-glass-pill {
-  background: var(--glass-pill);
-  border: 1px solid var(--glass-border);
-  box-shadow: var(--glass-specular);
 }
 
 .dodo-glass-composer {

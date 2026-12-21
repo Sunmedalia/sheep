@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react'
 import { callRPC } from '../../api/client'
+import { openExternalURL } from '../../api/desktop'
 import type {
   GUIAgentRewindsResponse,
   GUIAgentSessionDTO,
@@ -27,6 +28,7 @@ import type {
   GUIPermissionEntry,
   GUIRewindPointDTO,
 } from '../../api/types'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { PopoverSelect } from '../shared/PopoverSelect'
 import { AgentComposer, type LongPaste } from './agent/AgentComposer'
@@ -39,7 +41,7 @@ export const PermissionCard: React.FC<{
   perm: GUIPermissionEntry
   onDecision: (decision: 'allow' | 'always' | 'deny') => void
 }> = ({ perm, onDecision }) => {
-  const { toast } = useWorkbenchStore()
+  const toast = useWorkbenchStore((s) => s.toast)
   const [showFull, setShowFull] = useState(false)
   const riskColor =
     perm.risk === 'high' ? 'var(--danger)' : perm.risk === 'medium' ? 'var(--warning)' : 'var(--info)'
@@ -167,7 +169,20 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     clearCitation,
     openContextMenu,
     toast,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(useShallow((s) => ({
+    activeProjectId: s.activeProjectId,
+    snapshot: s.snapshot,
+    agentSnapshots: s.agentSnapshots,
+    refreshAgent: s.refreshAgent,
+    sendAgentPrompt: s.sendAgentPrompt,
+    agentOp: s.agentOp,
+    approvePermission: s.approvePermission,
+    newTab: s.newTab,
+    pendingCitation: s.pendingCitation,
+    clearCitation: s.clearCitation,
+    openContextMenu: s.openContextMenu,
+    toast: s.toast,
+  })))
 
   const ag = agentSnapshots[pane.uid]
   const [prompt, setPrompt] = useState('')
@@ -188,10 +203,21 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const stickBottomRef = useRef(true)
+  const prevEffortSyncRef = useRef<{ key: string; effort: string } | null>(null)
+  const historyReqSeqRef = useRef(0)
+  const historyTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     void refreshAgent(pane.uid)
   }, [pane.uid, refreshAgent])
+
+  useEffect(() => {
+    return () => {
+      if (historyTimerRef.current !== null) {
+        window.clearTimeout(historyTimerRef.current)
+      }
+    }
+  }, [])
 
   useEffect(() => {
     if (pendingCitation && pendingCitation.targetKind === 'agent' && pane.active) {
@@ -202,10 +228,15 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   }, [pendingCitation, pane.active, clearCitation])
 
   useEffect(() => {
-    if (ag?.reasoningEffort && !effort) {
-      setEffort(ag.reasoningEffort)
+    if (!ag) return
+    const syncKey = `${pane.uid}:${ag.agentId || ''}:${ag.sessionId || ''}`
+    const serverEffort = ag.reasoningEffort || ''
+    const prev = prevEffortSyncRef.current
+    if (!prev || prev.key !== syncKey || prev.effort !== serverEffort) {
+      prevEffortSyncRef.current = { key: syncKey, effort: serverEffort }
+      setEffort(serverEffort)
     }
-  }, [ag?.reasoningEffort, effort])
+  }, [pane.uid, ag?.agentId, ag?.sessionId, ag?.reasoningEffort, ag])
 
   const items = ag?.items || []
   const perms = ag?.permissions || []
@@ -221,15 +252,20 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
 
   const loadSessions = async (q = '') => {
     if (!activeProjectId) return
+    const seq = ++historyReqSeqRef.current
     try {
       const res = await callRPC<GUIAgentSessionsResponse>(activeProjectId, 'gui.agent.sessions', {
         target: pane.uid,
         query: q,
         limit: 40,
       })
-      setSessions(res.sessions || [])
+      if (seq === historyReqSeqRef.current) {
+        setSessions(res.sessions || [])
+      }
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed to load sessions', 'danger')
+      if (seq === historyReqSeqRef.current) {
+        toast(err instanceof Error ? err.message : 'Failed to load sessions', 'danger')
+      }
     }
   }
 
@@ -262,11 +298,13 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     }
   }
 
+  const lastItemTextLen = items.length > 0 ? (items[items.length - 1].text || '').length : 0
+
   useEffect(() => {
     if (stickBottomRef.current && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
-  }, [items.length, perms.length, ag?.turnActive])
+  }, [items.length, perms.length, ag?.turnActive, ag?.revision, lastItemTextLen])
 
   const handleScroll = () => {
     const el = scrollRef.current
@@ -432,8 +470,14 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                 autoFocus
                 value={historyQuery}
                 onChange={(e) => {
-                  setHistoryQuery(e.target.value)
-                  void loadSessions(e.target.value)
+                  const nextQ = e.target.value
+                  setHistoryQuery(nextQ)
+                  if (historyTimerRef.current !== null) {
+                    window.clearTimeout(historyTimerRef.current)
+                  }
+                  historyTimerRef.current = window.setTimeout(() => {
+                    void loadSessions(nextQ)
+                  }, 200)
                 }}
                 placeholder="Search saved sessions..."
                 className="w-full h-7 pl-7 pr-2 rounded-[7px] text-[11.5px] outline-none"
@@ -689,7 +733,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                         e.preventDefault()
                         e.stopPropagation()
                         openContextMenu(e.clientX, e.clientY, [
-                          { type: 'header', label: ag?.agentName || 'Assistant' },
+                          { type: 'header', label: displayAgentName },
                           {
                             id: 'am-copy',
                             label: 'Copy Markdown',
@@ -750,11 +794,33 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                         <ReactMarkdown
                           remarkPlugins={[remarkGfm]}
                           components={{
+                            a({ href, children, ...rest }) {
+                              return (
+                                <a
+                                  {...rest}
+                                  href={href}
+                                  onClick={(e) => {
+                                    e.preventDefault()
+                                    if (href && /^https?:\/\//i.test(href)) {
+                                      void openExternalURL(href)
+                                    }
+                                  }}
+                                >
+                                  {children}
+                                </a>
+                              )
+                            },
                             pre({ children }) {
-                              const child = React.Children.only(children) as React.ReactElement<{ className?: string; children?: React.ReactNode }>
-                              const className = child?.props?.className || ''
+                              const arr = React.Children.toArray(children)
+                              const child = React.isValidElement<{ className?: string; children?: React.ReactNode }>(arr[0])
+                                ? arr[0]
+                                : null
+                              if (!child) {
+                                return <CodeBlock code={String(children ?? '').replace(/\n$/, '')} />
+                              }
+                              const className = child.props?.className || ''
                               const langMatch = /language-([^\s]+)/.exec(className)
-                              const rawCode = String(child?.props?.children || '').replace(/\n$/, '')
+                              const rawCode = String(child.props?.children || '').replace(/\n$/, '')
                               return <CodeBlock language={langMatch?.[1]} code={rawCode} />
                             },
                           }}

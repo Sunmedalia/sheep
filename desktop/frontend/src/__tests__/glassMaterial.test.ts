@@ -51,16 +51,15 @@ describe('Liquid Glass Material & Desktop Bridge', () => {
     applyMaterial('frosted')
     expect(document.documentElement.getAttribute('data-material')).toBe('frosted')
     expect(localStorage.getItem('dodo-gui-material')).toBe('frosted')
-    expect(loadSavedMaterial(true)).toBe('frosted')
+    expect(loadSavedMaterial()).toBe('frosted')
 
     applyMaterial('solid')
     expect(document.documentElement.getAttribute('data-material')).toBe('solid')
-    expect(loadSavedMaterial(false)).toBe('solid')
+    expect(loadSavedMaterial()).toBe('solid')
   })
 
   it('defaults to liquid-glass when no material preference is stored', () => {
-    expect(loadSavedMaterial(false)).toBe('liquid-glass')
-    expect(loadSavedMaterial(true)).toBe('liquid-glass')
+    expect(loadSavedMaterial()).toBe('liquid-glass')
   })
 
   it('syncs data-tone attribute when applying dark and light themes', () => {

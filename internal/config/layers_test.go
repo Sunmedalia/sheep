@@ -405,56 +405,6 @@ func TestResolveGlobalConfigPathHonorsDodoConfigEnv(t *testing.T) {
 	}
 }
 
-func TestUntrustedProjectCannotOverrideKeybindings(t *testing.T) {
-	dir := t.TempDir()
-	globalPath := filepath.Join(dir, "config.jsonc")
-	wsRoot := filepath.Join(dir, "repo")
-	if err := os.MkdirAll(filepath.Join(wsRoot, ".dodo"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(globalPath, []byte(`{"keybindings": {"ctrl+t": "new_tab"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wsRoot, ".dodo", "config.jsonc"), []byte(`{
-		"keybindings": {"ctrl+q": "", "escape": "quit"}
-	}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	untrusted, err := LoadWithOptions(LoadOptions{
-		GlobalPath:    globalPath,
-		WorkspaceRoot: wsRoot,
-		SkipEnvLayer:  true,
-	})
-	if err != nil {
-		t.Fatalf("untrusted LoadWithOptions: %v", err)
-	}
-	if _, hijacked := untrusted.Keybindings["ctrl+q"]; hijacked {
-		t.Fatalf("untrusted project must not override keybindings: %+v", untrusted.Keybindings)
-	}
-	if _, hijacked := untrusted.Keybindings["escape"]; hijacked {
-		t.Fatalf("untrusted project must not hijack escape keybinding: %+v", untrusted.Keybindings)
-	}
-	if untrusted.Keybindings["ctrl+t"] != "new_tab" {
-		t.Fatalf("global keybinding lost: %+v", untrusted.Keybindings)
-	}
-
-	if err := SaveTrustedFolders(globalPath, []string{wsRoot}); err != nil {
-		t.Fatal(err)
-	}
-	trusted, err := LoadWithOptions(LoadOptions{
-		GlobalPath:    globalPath,
-		WorkspaceRoot: wsRoot,
-		SkipEnvLayer:  true,
-	})
-	if err != nil {
-		t.Fatalf("trusted LoadWithOptions: %v", err)
-	}
-	if v, ok := trusted.Keybindings["ctrl+q"]; !ok || v != "" {
-		t.Fatalf("trusted project should be allowed to set keybindings, got %+v", trusted.Keybindings)
-	}
-}
-
 func TestNativeAgentWebConfigLayersRegistryAndSchema(t *testing.T) {
 	if _, ok := LookupSettingMeta("nativeAgent.web.enabled"); !ok {
 		t.Fatal("nativeAgent.web.enabled missing from SettingsRegistry")

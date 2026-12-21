@@ -16,6 +16,7 @@ import {
   Wrench,
 } from 'lucide-react'
 import type { GUITranscriptItem } from '../../../api/types'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../../stores/workbenchStore'
 
 type ToolCategory = 'read' | 'edit' | 'shell' | 'search' | 'web' | 'mcp' | 'other'
@@ -60,7 +61,11 @@ function ToolCategoryIcon({ category, status }: { category: ToolCategory; status
 }
 
 export const ToolCard: React.FC<{ item: GUITranscriptItem; compact?: boolean }> = ({ item, compact }) => {
-  const { openFileInPane, openContextMenu, toast } = useWorkbenchStore()
+  const { openFileInPane, openContextMenu, toast } = useWorkbenchStore(useShallow((s) => ({
+    openFileInPane: s.openFileInPane,
+    openContextMenu: s.openContextMenu,
+    toast: s.toast,
+  })))
   const [open, setOpen] = useState(false)
   const cat = classifyTool(item.toolName || item.title)
   const filePath = extractFilePath(item)

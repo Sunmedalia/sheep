@@ -1,10 +1,16 @@
 import React, { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertTriangle, HelpCircle, ShieldAlert } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 
 export const ConfirmDialog: React.FC = () => {
-  const { confirmState, resolveConfirm } = useWorkbenchStore()
+  const { confirmState, resolveConfirm } = useWorkbenchStore(
+    useShallow((s) => ({
+      confirmState: s.confirmState,
+      resolveConfirm: s.resolveConfirm,
+    })),
+  )
 
   useEffect(() => {
     if (!confirmState) return

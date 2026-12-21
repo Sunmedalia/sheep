@@ -1564,18 +1564,6 @@ func (s *Session) CursorHidden() bool {
 	return hidden
 }
 
-// CursorStyleState returns the child's explicit DECSCUSR cursor shape/blink and
-// whether an explicit non-default style is active (false means outer terminal default).
-func (s *Session) CursorStyleState() (vt.CursorStyle, bool, bool) {
-	if s == nil {
-		return vt.CursorBlock, false, false
-	}
-	s.stateMu.RLock()
-	style, blink, explicit := s.cursorStyle, s.cursorBlink, s.cursorStyleSet
-	s.stateMu.RUnlock()
-	return style, blink, explicit
-}
-
 // KeyEncodingState returns the current key-encoding mode state for this session.
 func (s *Session) KeyEncodingState() KeyEncodingState {
 	if s == nil {
@@ -1695,47 +1683,6 @@ func decodeOSC52Payload(raw []byte) (string, bool) {
 	return string(decoded), true
 }
 
-func (s *Session) Mouse(m uv.MouseEvent) {
-	if s == nil || s.VT == nil || !s.MouseReporting {
-		return
-	}
-	switch ev := m.(type) {
-	case uv.MouseReleaseEvent:
-		if !s.mouseModes[ansi.ModeMouseNormal] &&
-			!s.mouseModes[ansi.ModeMouseHighlight] &&
-			!s.mouseModes[ansi.ModeMouseButtonEvent] &&
-			!s.mouseModes[ansi.ModeMouseAnyEvent] {
-			return
-		}
-	case uv.MouseMotionEvent:
-		if ev.Button == uv.MouseNone {
-			if !s.mouseModes[ansi.ModeMouseAnyEvent] {
-				return
-			}
-		} else if !s.mouseModes[ansi.ModeMouseButtonEvent] && !s.mouseModes[ansi.ModeMouseAnyEvent] {
-			return
-		}
-	}
-	s.NoteInteraction()
-	s.VT.SendMouse(m)
-}
-
-// Focus notifies the child terminal of focus gain if DEC ?1004 is active.
-func (s *Session) Focus() {
-	if s != nil && s.FocusReporting {
-		s.NoteInteraction()
-		_ = s.enqueueJob(inputJob{payload: []byte(ansi.Focus)})
-	}
-}
-
-// Blur notifies the child terminal of focus loss if DEC ?1004 is active.
-func (s *Session) Blur() {
-	if s != nil && s.FocusReporting {
-		s.NoteInteraction()
-		_ = s.enqueueJob(inputJob{payload: []byte(ansi.Blur)})
-	}
-}
-
 func stdColorIsLight(c color.Color) bool {
 	if c == nil {
 		return false
@@ -1750,36 +1697,6 @@ func stdColorIsLight(c color.Color) bool {
 	}
 	lum := 0.2126*lin(r16) + 0.7152*lin(g16) + 0.0722*lin(b16)
 	return lum > 0.179
-}
-
-// HasOSC4Override reports whether the child process explicitly set indexed
-// palette slot idx via OSC 4 (and has not reset it with OSC 104 or RIS).
-func (s *Session) HasOSC4Override(idx int) bool {
-	if s == nil || idx < 0 || idx >= len(s.osc4Override) {
-		return false
-	}
-	return s.osc4Override[idx]
-}
-
-// SetDefaultColors updates the VT emulator's default foreground, background,
-// and cursor colors so OSC 10/11/12 queries from child TUIs match the active
-// Dodo theme. Passing nil for fg or bg resets that channel to the emulator's
-// built-in default (white foreground/cursor, black background).
-func (s *Session) SetDefaultColors(fg, bg color.Color) {
-	if s == nil || s.VT == nil {
-		return
-	}
-	s.VT.SetDefaultForegroundColor(fg)
-	s.VT.SetDefaultBackgroundColor(bg)
-	s.VT.SetDefaultCursorColor(fg)
-	s.bumpFeedSeq()
-	isLight := stdColorIsLight(bg)
-	prevLight := s.isLight
-	s.isLight = isLight
-	if s.ColorSchemeReporting && prevLight != isLight {
-		s.NoteInteraction()
-		_ = s.enqueueJob(inputJob{payload: []byte(ansi.LightDarkReport(!isLight))})
-	}
 }
 
 // SetThemeColors updates default fg/bg/cursor, syncs the ANSI 0-15 indexed

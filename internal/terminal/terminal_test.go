@@ -67,41 +67,13 @@ func TestPTYInteractiveResizeAndInterrupt(t *testing.T) {
 	}
 }
 
-func TestPTYMouseReporting(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX /bin/sh PTY test")
-	}
-	out := make(chan []byte, 128)
-	s, e := Start("/bin/sh", t.TempDir(), 80, 12, func(p []byte) { out <- p }, func(error) {})
-	if e != nil {
-		t.Fatal(e)
-	}
+func TestPTYMouseReportingFlag(t *testing.T) {
+	s := NewPipeSession(io.Discard, 80, 12, nil)
 	defer s.Close()
-	wait := func(needle string) {
-		t.Helper()
-		var raw strings.Builder
-		deadline := time.After(4 * time.Second)
-		for {
-			select {
-			case p := <-out:
-				s.Feed(p)
-				raw.Write(p)
-				if strings.Contains(strings.Join(strings.Fields(raw.String()), " "), needle) {
-					return
-				}
-			case <-deadline:
-				t.Fatalf("missing %q in %q", needle, raw.String())
-			}
-		}
-	}
-	s.Paste("stty raw -echo; printf 'READY_%s\\n' MOUSE; dd bs=1 count=9 2>/dev/null | od -An -tx1; stty sane\n")
-	wait("READY_MOUSE")
 	s.Feed([]byte("\x1b[?1000h\x1b[?1006h"))
 	if !s.MouseReporting {
 		t.Fatal("mouse reporting not enabled")
 	}
-	s.Mouse(uv.MouseClickEvent{X: 2, Y: 1, Button: uv.MouseLeft})
-	wait("1b 5b 3c 30 3b 33 3b 32 4d")
 	s.Feed([]byte("\x1b[?1000l"))
 	if s.MouseReporting {
 		t.Fatal("mouse reporting not disabled")
@@ -420,8 +392,8 @@ func TestSessionThemePaletteOSC4AndChildDEC2031(t *testing.T) {
 	// OSC 4 override + SetThemeColors preservation + FeedSeq bump + OSC 104 reset.
 	seq0 := s.CurrentFeedSeq()
 	s.Feed([]byte("\x1b]4;11;rgb:1111/2222/3333\x07"))
-	if !s.HasOSC4Override(11) {
-		t.Fatal("expected HasOSC4Override(11) true after OSC 4")
+	if !s.osc4Override[11] {
+		t.Fatal("expected osc4Override[11] true after OSC 4")
 	}
 	if s.CurrentFeedSeq() <= seq0 {
 		t.Fatalf("expected OSC 4 to bump FeedSeq: before=%d after=%d", seq0, s.CurrentFeedSeq())
@@ -451,19 +423,12 @@ func TestSessionThemePaletteOSC4AndChildDEC2031(t *testing.T) {
 
 	// OSC 104;11 clears override and restores latest synced theme palette slot (pal2[11]).
 	s.Feed([]byte("\x1b]104;11\x07"))
-	if s.HasOSC4Override(11) {
-		t.Fatal("expected HasOSC4Override(11) false after OSC 104")
+	if s.osc4Override[11] {
+		t.Fatal("expected osc4Override[11] false after OSC 104")
 	}
 	r, g, b, _ = s.VT.IndexedColor(11).RGBA()
 	if r>>8 != 0xaa || g>>8 != 0xbb || b>>8 != 0xcc {
 		t.Fatalf("OSC 104 did not restore latest theme slot 11: %#x %#x %#x", r>>8, g>>8, b>>8)
-	}
-
-	// SetDefaultColors must also bump FeedSeq.
-	seq2 := s.CurrentFeedSeq()
-	s.SetDefaultColors(color.RGBA{R: 0x24, G: 0x1f, B: 0x1c, A: 0xff}, color.RGBA{R: 0xf7, G: 0xf3, B: 0xec, A: 0xff})
-	if s.CurrentFeedSeq() <= seq2 {
-		t.Fatalf("expected SetDefaultColors to bump FeedSeq: before=%d after=%d", seq2, s.CurrentFeedSeq())
 	}
 
 	// Child DEC Mode 2031 query (?996n), DECRQM (?2031$p), and live dark push on theme switch.
@@ -481,15 +446,12 @@ func TestSessionThemePaletteOSC4AndChildDEC2031(t *testing.T) {
 	readReply("\x1b[?997;1n")
 }
 
-func TestCursorVisibilityAndStyleSurviveDECRC(t *testing.T) {
+func TestCursorVisibilitySurvivesDECRC(t *testing.T) {
 	s := NewPipeSession(io.Discard, 80, 24, nil)
 	defer s.Close()
 
 	if s.CursorHidden() {
 		t.Fatal("expected cursor visible initially")
-	}
-	if _, _, explicit := s.CursorStyleState(); explicit {
-		t.Fatal("expected no explicit DECSCUSR style initially")
 	}
 
 	// Save cursor while visible, then hide cursor via DECTCEM (?25l), then restore via ESC 8.
@@ -501,10 +463,6 @@ func TestCursorVisibilityAndStyleSurviveDECRC(t *testing.T) {
 	if capOut := s.CaptureScreen(CaptureOptions{}); capOut.CursorVisible {
 		t.Fatal("expected CaptureScreen.CursorVisible=false while ?25l is active")
 	}
-	style, blink, explicit := s.CursorStyleState()
-	if !explicit || style != vt.CursorBar || !blink {
-		t.Fatalf("expected explicit blinking bar cursor to survive ESC 8, got style=%v blink=%v explicit=%v", style, blink, explicit)
-	}
 
 	// Enter alt screen (?1049h) while hidden and issue ESC 8 (whose saved cursor on alt screen is zero-valued).
 	s.Feed([]byte("\x1b[?1049h\x1b8"))
@@ -512,13 +470,7 @@ func TestCursorVisibilityAndStyleSurviveDECRC(t *testing.T) {
 		t.Fatal("expected CursorHidden() to remain true after ?1049h -> ESC 8")
 	}
 
-	// DECSCUSR 0 resets cursor shape to default (not explicit block).
-	s.Feed([]byte("\x1b[0 q"))
-	if _, _, explicit := s.CursorStyleState(); explicit {
-		t.Fatal("expected DECSCUSR 0 to reset explicit cursor style")
-	}
-
-	// ?25h shows cursor again; RIS resets both visibility and style.
+	// ?25h shows cursor again; RIS resets visibility.
 	s.Feed([]byte("\x1b[?25h"))
 	if s.CursorHidden() {
 		t.Fatal("expected CursorHidden() false after ?25h")
@@ -527,7 +479,84 @@ func TestCursorVisibilityAndStyleSurviveDECRC(t *testing.T) {
 	if s.CursorHidden() {
 		t.Fatal("expected RIS to reset CursorHidden() to false")
 	}
-	if _, _, explicit := s.CursorStyleState(); explicit {
-		t.Fatal("expected RIS to reset explicit DECSCUSR style")
+}
+
+func newTestVTOnlySession(w, h int) *Session {
+	em := vt.NewEmulator(w, h)
+	s := &Session{
+		VT: em,
+	}
+	s.registerHandlers()
+	return s
+}
+
+func TestCaptureScreenPlainWideANSIScrollbackAndHash(t *testing.T) {
+	s := newTestVTOnlySession(40, 4)
+	s.Feed([]byte("line-1\r\nline-2\r\nline-3\r\nline-4\r\n\x1b[32m你好👩‍💻 ok\x1b[0m\r\nprompt> "))
+
+	plain := s.CaptureScreen(CaptureOptions{})
+	if plain.Width != 40 || plain.Height != 4 {
+		t.Fatalf("unexpected dims: %dx%d", plain.Width, plain.Height)
+	}
+	if !strings.Contains(plain.Text, "你好") || !strings.Contains(plain.Text, "prompt>") {
+		t.Fatalf("plain capture missing expected lines: %q", plain.Text)
+	}
+	if strings.Contains(plain.Text, "\x1b[") {
+		t.Fatalf("plain capture unexpectedly contained ANSI escapes: %q", plain.Text)
+	}
+	if plain.CursorX != 8 || plain.CursorY != 3 || !plain.CursorVisible {
+		t.Fatalf("unexpected cursor state: (%d,%d) visible=%v", plain.CursorX, plain.CursorY, plain.CursorVisible)
+	}
+	if len(plain.Hash) != 16 {
+		t.Fatalf("expected 16-char hash, got %q", plain.Hash)
+	}
+
+	withSB := s.CaptureScreen(CaptureOptions{ScrollbackLines: 10})
+	if !strings.Contains(withSB.Text, "line-1") || !strings.Contains(withSB.Text, "prompt>") {
+		t.Fatalf("scrollback capture missing history: %q", withSB.Text)
+	}
+
+	tail := s.CaptureScreen(CaptureOptions{ScrollbackLines: 10, LastLines: 2})
+	if len(tail.Lines) != 2 || !strings.Contains(tail.Lines[1], "prompt>") {
+		t.Fatalf("unexpected LastLines=2 result: %#v", tail.Lines)
+	}
+
+	colored := s.CaptureScreen(CaptureOptions{ANSI: true})
+	if !strings.Contains(colored.Text, "\x1b[") {
+		t.Fatalf("ANSI capture missing SGR codes: %q", colored.Text)
+	}
+
+	again := s.CaptureScreen(CaptureOptions{})
+	if again.Hash != plain.Hash {
+		t.Fatalf("hash not deterministic: %q != %q", again.Hash, plain.Hash)
+	}
+	s.Feed([]byte("ls"))
+	changed := s.CaptureScreen(CaptureOptions{})
+	if changed.Hash == plain.Hash {
+		t.Fatalf("hash did not change after terminal output")
+	}
+}
+
+func TestUnicodeOSCTitlePreservesPrompt(t *testing.T) {
+	const title = "✳ Claude Code"
+	for _, end := range []string{"\a", "\x1b\\", "\x9c"} {
+		s := newTestVTOnlySession(60, 4)
+		s.Feed([]byte("❯ \x1b[2mTry how can I log an error?\x1b[0m\r\x1b[2C"))
+		opts := CaptureOptions{ANSI: true}
+		before := s.CaptureScreen(opts)
+		for _, b := range []byte("\x1b]0;" + title) {
+			s.Feed([]byte{b})
+			if s.vtParserState.inGround() {
+				t.Fatalf("reflow could inject cursor movement inside title after byte %#x", b)
+			}
+		}
+		s.Feed([]byte(end))
+		after := s.CaptureScreen(opts)
+		if !s.vtParserState.inGround() || after.Title != title {
+			t.Fatalf("terminator %q: title=%q, tracker=%+v", end, after.Title, s.vtParserState)
+		}
+		if after.Text != before.Text || after.CursorX != before.CursorX || after.CursorY != before.CursorY || !after.CursorVisible {
+			t.Fatalf("terminator %q changed prompt or cursor: %+v", end, after)
+		}
 	}
 }

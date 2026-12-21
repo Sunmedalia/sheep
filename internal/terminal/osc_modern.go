@@ -3,7 +3,6 @@ package terminal
 import (
 	"bytes"
 	"encoding/base64"
-	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,25 +24,6 @@ const (
 type ProgressInfo struct {
 	State   ProgressState
 	Percent int // 0..100 when State is Normal, Error, or Paused
-}
-
-// FormatOSC9Progress encodes p as an OSC 9;4 sequence suitable for forwarding
-// to modern host terminals (Ghostty, WezTerm, Windows Terminal, iTerm2).
-func FormatOSC9Progress(p ProgressInfo) string {
-	switch p.State {
-	case ProgressHidden:
-		return "\x1b]9;4;0\x1b\\"
-	case ProgressIndeterminate:
-		return "\x1b]9;4;3\x1b\\"
-	default:
-		pct := p.Percent
-		if pct < 0 {
-			pct = 0
-		} else if pct > 100 {
-			pct = 100
-		}
-		return fmt.Sprintf("\x1b]9;4;%d;%d\x1b\\", int(p.State), pct)
-	}
 }
 
 // Notification represents a desktop notification emitted via OSC 9, OSC 99
@@ -76,20 +56,6 @@ func (t *osc99Tracker) reset() {
 	t.mu.Lock()
 	clear(t.pending)
 	t.mu.Unlock()
-}
-
-// ParseOSC8ID extracts the `id=<value>` parameter from an OSC 8 params string
-// (colon-separated key=value pairs).
-func ParseOSC8ID(params string) string {
-	if params == "" {
-		return ""
-	}
-	for _, part := range strings.Split(params, ":") {
-		if strings.HasPrefix(part, "id=") {
-			return part[3:]
-		}
-	}
-	return ""
 }
 
 func sanitizeNotificationText(s string, maxLen int) string {

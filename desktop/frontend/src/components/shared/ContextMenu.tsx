@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 
 export type ContextMenuItem =
@@ -19,7 +20,12 @@ export type ContextMenuItem =
   | { type: 'header'; id?: string; label: string }
 
 export const ContextMenu: React.FC = () => {
-  const { contextMenu, closeContextMenu } = useWorkbenchStore()
+  const { contextMenu, closeContextMenu } = useWorkbenchStore(
+    useShallow((s) => ({
+      contextMenu: s.contextMenu,
+      closeContextMenu: s.closeContextMenu,
+    })),
+  )
   const menuRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 })
   const [activeIdx, setActiveIdx] = useState<number>(-1)

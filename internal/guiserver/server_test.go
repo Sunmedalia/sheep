@@ -246,3 +246,52 @@ func TestDesktopExtraOriginCORSAndQueryTokenWS(t *testing.T) {
 		conn.Close()
 	}
 }
+
+func TestLoopbackHookBridgeRPC(t *testing.T) {
+	srv, mgr := startTestGUIServer(t, true)
+	hub := srv.hub
+	hub.SetHookBridge("http://"+srv.Addr(), srv.AuthToken(), "/usr/local/bin/sheep-engine")
+	wantURL := "http://" + srv.Addr() + "/api/v1/projects/local/rpc"
+	if got := mgr.HookBridgeURL(); got != wantURL {
+		t.Fatalf("HookBridgeURL() = %q, want %q", got, wantURL)
+	}
+
+	// Unauthenticated hook POST must be rejected.
+	unauthReq, _ := http.NewRequest(http.MethodPost, wantURL, bytes.NewBufferString(`{"action":"mux.hook","payload":{"agent":"claude","event":"Stop"}}`))
+	unauthReq.Header.Set("Content-Type", "application/json")
+	unauthResp, err := http.DefaultClient.Do(unauthReq)
+	if err != nil {
+		t.Fatalf("unauth hook POST: %v", err)
+	}
+	unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated hook POST, got %d", unauthResp.StatusCode)
+	}
+
+	// Authenticated hook POST dispatches cleanly to mux.hook.
+	body := `{"action":"mux.hook","payload":{"agent":"claude","event":"Stop","message":"done","cwd":` + mustJSONString(mgr.Root()) + `}}`
+	req, _ := http.NewRequest(http.MethodPost, wantURL, bytes.NewBufferString(body))
+	req.Header.Set("Authorization", "Bearer "+srv.AuthToken())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("authenticated hook POST: %v", err)
+	}
+	respBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for authenticated hook POST, got %d body=%s", resp.StatusCode, string(respBody))
+	}
+	var out struct {
+		OK     bool                   `json:"ok"`
+		Result daemon.MuxHookResponse `json:"result"`
+	}
+	if err := json.Unmarshal(respBody, &out); err != nil || !out.OK {
+		t.Fatalf("unexpected hook RPC response: err=%v body=%s", err, string(respBody))
+	}
+}
+
+func mustJSONString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}

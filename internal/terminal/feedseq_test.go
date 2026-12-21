@@ -25,10 +25,10 @@ func TestFeedSeqBumpsOnMutationsAndDefaultColors(t *testing.T) {
 		t.Fatalf("expected Resize to bump FeedSeq: before=%d after=%d", s1, s2)
 	}
 
-	s.SetDefaultColors(color.RGBA{R: 0xee, G: 0xee, B: 0xee, A: 0xff}, color.RGBA{R: 0x11, G: 0x11, B: 0x11, A: 0xff})
+	s.SetThemeColors(color.RGBA{R: 0xee, G: 0xee, B: 0xee, A: 0xff}, color.RGBA{R: 0x11, G: 0x11, B: 0x11, A: 0xff}, nil, false)
 	s3 := s.CurrentFeedSeq()
 	if s3 <= s2 {
-		t.Fatalf("expected SetDefaultColors to bump FeedSeq: before=%d after=%d", s2, s3)
+		t.Fatalf("expected SetThemeColors to bump FeedSeq: before=%d after=%d", s2, s3)
 	}
 
 	s.ClearScrollback()

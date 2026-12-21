@@ -7,18 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 )
 
-// ProjectBackend abstracts a single project's control and event/PTY stream plane,
-// supporting both daemon sockets (multi-project / SSH) and direct in-process managers (--no-daemon).
+// ProjectBackend abstracts a single project's control and event/PTY stream plane.
 type ProjectBackend interface {
 	ID() string
 	Root() string
@@ -45,7 +44,7 @@ type ProjectSummary struct {
 	PendingReviews     int    `json:"pendingReviews"`
 }
 
-// DirectBackend attaches directly to an in-process WorkspaceManager (--no-daemon mode).
+// DirectBackend attaches directly to an in-process WorkspaceManager.
 type DirectBackend struct {
 	id   string
 	root string
@@ -86,60 +85,69 @@ func (d *DirectBackend) Subscribe(ctx context.Context, req daemon.MuxSubscribeRe
 	return d.mgr.HandleSubscribeRPC(ctx, raw, emit)
 }
 
-// DaemonBackend proxies RPC and streaming subscriptions to a running Dodo daemon socket.
-type DaemonBackend struct {
-	id   string
-	root string
-	sock string
-}
-
-func (d *DaemonBackend) ID() string    { return d.id }
-func (d *DaemonBackend) Root() string  { return d.root }
-func (d *DaemonBackend) Running() bool { return d.sock != "" }
-
-func (d *DaemonBackend) Control(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error) {
-	var req any
-	if len(payload) > 0 && string(payload) != "null" {
-		req = payload
-	}
-	var resp json.RawMessage
-	if err := daemon.Control(ctx, d.sock, action, req, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
-}
-
-func (d *DaemonBackend) Subscribe(ctx context.Context, req daemon.MuxSubscribeRequest, emit func(json.RawMessage) error) error {
-	return daemon.Subscribe(ctx, d.sock, req, emit)
-}
-
-// Hub aggregates either a single DirectBackend (--no-daemon) or all discovered
-// multi-project daemons for a given configPath.
+// Hub manages one or more in-process project WorkspaceManagers for Sheep Desktop.
 type Hub struct {
-	cfgPath       string
-	daemonMode    bool
-	spawnFn       func(ctx context.Context, root string) (string, string, error) // returns (id, sockPath, err)
 	mu            sync.RWMutex
 	direct        *DirectBackend
 	directMap     map[string]*DirectBackend
 	directFactory func(root string) (*core.WorkspaceManager, error)
+	hookBaseURL   string
+	hookToken     string
+	hookCLIPath   string
 }
 
-// NewDirectHub creates a Hub backed by a single in-process WorkspaceManager.
+// NewDirectHub creates a Hub backed by an initial in-process WorkspaceManager.
 func NewDirectHub(root string, mgr *core.WorkspaceManager) *Hub {
 	d := NewDirectBackend("local", root, mgr)
 	return &Hub{
-		daemonMode: false,
-		direct:     d,
-		directMap:  map[string]*DirectBackend{d.id: d},
+		direct:    d,
+		directMap: map[string]*DirectBackend{d.id: d},
 	}
 }
 
-// SetDirectFactory enables standalone multi-project opening in direct mode (used by Dodo Desktop).
+// DaemonMode reports false for standalone direct-mode Sheep Desktop.
+func (h *Hub) DaemonMode() bool { return false }
+
+// SetDirectFactory enables standalone multi-project opening in-process.
 func (h *Hub) SetDirectFactory(fn func(root string) (*core.WorkspaceManager, error)) {
 	h.mu.Lock()
 	h.directFactory = fn
 	h.mu.Unlock()
+}
+
+func hookURLForProject(baseURL, projectID string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return ""
+	}
+	return base + "/api/v1/projects/" + url.PathEscape(projectID) + "/rpc"
+}
+
+// SetHookBridge configures loopback HTTP hook delivery details on all existing
+// and future in-process WorkspaceManagers managed by this Hub.
+func (h *Hub) SetHookBridge(baseURL, token, cliPath string) {
+	h.mu.Lock()
+	h.hookBaseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	h.hookToken = strings.TrimSpace(token)
+	h.hookCLIPath = strings.TrimSpace(cliPath)
+	seen := map[*DirectBackend]bool{}
+	var backends []*DirectBackend
+	if h.direct != nil && !seen[h.direct] {
+		seen[h.direct] = true
+		backends = append(backends, h.direct)
+	}
+	for _, b := range h.directMap {
+		if b != nil && !seen[b] {
+			seen[b] = true
+			backends = append(backends, b)
+		}
+	}
+	h.mu.Unlock()
+	for _, b := range backends {
+		if b.mgr != nil {
+			b.mgr.SetHookBridge(hookURLForProject(baseURL, b.id), token, cliPath)
+		}
+	}
 }
 
 // Close shuts down all direct in-process workspace managers managed by this Hub.
@@ -163,83 +171,39 @@ func (h *Hub) Close() {
 	}
 }
 
-// NewDaemonHub creates a Hub that discovers and manages project daemons for cfgPath.
-func NewDaemonHub(cfgPath string, spawnFn func(ctx context.Context, root string) (string, string, error)) *Hub {
-	return &Hub{
-		cfgPath:    daemon.CanonicalPath(cfgPath),
-		daemonMode: true,
-		spawnFn:    spawnFn,
-	}
-}
-
-func (h *Hub) DaemonMode() bool { return h.daemonMode }
-
-func stableStoppedID(root string) string {
+func stableProjectID(root string) string {
 	sum := sha256.Sum256([]byte(daemon.CanonicalPath(root)))
 	return "proj_" + hex.EncodeToString(sum[:6])
 }
 
 func (h *Hub) ListProjects() ([]ProjectSummary, error) {
-	if !h.daemonMode {
-		h.mu.RLock()
-		items := make([]*DirectBackend, 0, len(h.directMap)+1)
-		seen := map[string]bool{}
-		if h.direct != nil {
-			seen[h.direct.id] = true
-			items = append(items, h.direct)
-		}
-		for _, d := range h.directMap {
-			if d != nil && !seen[d.id] {
-				seen[d.id] = true
-				items = append(items, d)
-			}
-		}
-		h.mu.RUnlock()
-		out := make([]ProjectSummary, 0, len(items))
-		for _, d := range items {
-			stats := d.mgr.GlobalStats()
-			out = append(out, ProjectSummary{
-				ID:                 d.id,
-				Root:               d.root,
-				Name:               filepath.Base(d.root),
-				Running:            true,
-				Direct:             true,
-				ActiveAgents:       stats.ActiveAgents,
-				PendingPermissions: stats.PendingPermissions,
-				Terminals:          stats.Terminals,
-				PendingReviews:     stats.PendingReviews,
-			})
-		}
-		return out, nil
+	h.mu.RLock()
+	items := make([]*DirectBackend, 0, len(h.directMap)+1)
+	seen := map[string]bool{}
+	if h.direct != nil {
+		seen[h.direct.id] = true
+		items = append(items, h.direct)
 	}
-	projects, err := daemon.Projects(h.cfgPath)
-	if err != nil {
-		return nil, err
+	for _, d := range h.directMap {
+		if d != nil && !seen[d.id] {
+			seen[d.id] = true
+			items = append(items, d)
+		}
 	}
-	out := make([]ProjectSummary, 0, len(projects))
-	for _, p := range projects {
-		id := p.ID
-		if id == "" {
-			id = stableStoppedID(p.Root)
-		}
-		name := filepath.Base(p.Root)
-		if name == "" || name == "." || name == string(os.PathSeparator) {
-			name = p.Root
-		}
+	h.mu.RUnlock()
+	out := make([]ProjectSummary, 0, len(items))
+	for _, d := range items {
+		stats := d.mgr.GlobalStats()
 		out = append(out, ProjectSummary{
-			ID:                 id,
-			Root:               p.Root,
-			Name:               name,
-			Running:            p.Running(),
-			Unavailable:        p.Unavailable,
-			Recent:             p.Recent,
-			Missing:            p.Missing,
-			ActiveAgents:       p.Status.ActiveAgents,
-			PendingPermissions: p.Status.PendingPermissions,
-			AgentErrors:        p.Status.AgentErrors,
-			UnreadDone:         p.Status.UnreadDone,
-			Terminals:          p.Status.Terminals,
-			PendingReviews:     p.Status.PendingReviews,
+			ID:                 d.id,
+			Root:               d.root,
+			Name:               filepath.Base(d.root),
+			Running:            true,
+			Direct:             true,
+			ActiveAgents:       stats.ActiveAgents,
+			PendingPermissions: stats.PendingPermissions,
+			Terminals:          stats.Terminals,
+			PendingReviews:     stats.PendingReviews,
 		})
 	}
 	return out, nil
@@ -247,49 +211,23 @@ func (h *Hub) ListProjects() ([]ProjectSummary, error) {
 
 func (h *Hub) ResolveBackend(id string) (ProjectBackend, error) {
 	id = strings.TrimSpace(id)
-	if !h.daemonMode {
-		h.mu.RLock()
-		d := h.direct
-		mapped := h.directMap[id]
-		h.mu.RUnlock()
-		if mapped != nil {
-			return mapped, nil
-		}
-		if d == nil {
-			return nil, errors.New("no direct backend available")
-		}
-		if id == "" || id == d.id {
-			return d, nil
-		}
-		return nil, &daemon.ControlError{Code: daemon.CodeControlNotFound, Message: "project not found: " + id}
+	h.mu.RLock()
+	d := h.direct
+	mapped := h.directMap[id]
+	h.mu.RUnlock()
+	if mapped != nil {
+		return mapped, nil
 	}
-	projects, err := daemon.Projects(h.cfgPath)
-	if err != nil {
-		return nil, err
+	if d == nil {
+		return nil, errors.New("no direct backend available")
 	}
-	for _, p := range projects {
-		pid := p.ID
-		if pid == "" {
-			pid = stableStoppedID(p.Root)
-		}
-		if (id == "" && p.Running()) || pid == id || daemon.CanonicalPath(p.Root) == daemon.CanonicalPath(id) {
-			if !p.Running() {
-				if h.spawnFn != nil && !p.Missing {
-					newID, sock, spawnErr := h.spawnFn(context.Background(), p.Root)
-					if spawnErr != nil {
-						return nil, spawnErr
-					}
-					return &DaemonBackend{id: newID, root: p.Root, sock: sock}, nil
-				}
-				return nil, &daemon.ControlError{Code: daemon.CodeControlNotFound, Message: "project daemon is not running: " + p.Root}
-			}
-			return &DaemonBackend{id: pid, root: p.Root, sock: p.Socket}, nil
-		}
+	if id == "" || id == d.id {
+		return d, nil
 	}
 	return nil, &daemon.ControlError{Code: daemon.CodeControlNotFound, Message: "project not found: " + id}
 }
 
-func (h *Hub) OpenProject(ctx context.Context, rawDir string) (ProjectSummary, error) {
+func (h *Hub) OpenProject(_ context.Context, rawDir string) (ProjectSummary, error) {
 	dir := strings.TrimSpace(rawDir)
 	if dir == "" {
 		return ProjectSummary{}, errors.New("project directory is required")
@@ -306,55 +244,29 @@ func (h *Hub) OpenProject(ctx context.Context, rawDir string) (ProjectSummary, e
 	if err != nil || !st.IsDir() {
 		return ProjectSummary{}, fmt.Errorf("invalid project directory: %s", rawDir)
 	}
-	if !h.daemonMode {
-		h.mu.RLock()
-		d := h.direct
-		factory := h.directFactory
-		var existing *DirectBackend
-		for _, cand := range h.directMap {
-			if cand != nil && daemon.CanonicalPath(cand.root) == canon {
-				existing = cand
-				break
-			}
+	h.mu.RLock()
+	d := h.direct
+	factory := h.directFactory
+	hookBase := h.hookBaseURL
+	hookTok := h.hookToken
+	hookCLI := h.hookCLIPath
+	var existing *DirectBackend
+	for _, cand := range h.directMap {
+		if cand != nil && daemon.CanonicalPath(cand.root) == canon {
+			existing = cand
+			break
 		}
-		if existing == nil && d != nil && daemon.CanonicalPath(d.root) == canon {
-			existing = d
-		}
-		h.mu.RUnlock()
-		if existing != nil {
-			stats := existing.mgr.GlobalStats()
-			return ProjectSummary{
-				ID:                 existing.id,
-				Root:               existing.root,
-				Name:               filepath.Base(existing.root),
-				Running:            true,
-				Direct:             true,
-				ActiveAgents:       stats.ActiveAgents,
-				PendingPermissions: stats.PendingPermissions,
-				Terminals:          stats.Terminals,
-				PendingReviews:     stats.PendingReviews,
-			}, nil
-		}
-		if factory == nil {
-			return ProjectSummary{}, errors.New("opening additional projects requires daemon mode (remove --no-daemon)")
-		}
-		mgr, ferr := factory(canon)
-		if ferr != nil {
-			return ProjectSummary{}, ferr
-		}
-		id := stableStoppedID(canon)
-		nb := NewDirectBackend(id, canon, mgr)
-		h.mu.Lock()
-		if h.directMap == nil {
-			h.directMap = map[string]*DirectBackend{}
-		}
-		h.directMap[id] = nb
-		h.mu.Unlock()
-		stats := mgr.GlobalStats()
+	}
+	if existing == nil && d != nil && daemon.CanonicalPath(d.root) == canon {
+		existing = d
+	}
+	h.mu.RUnlock()
+	if existing != nil {
+		stats := existing.mgr.GlobalStats()
 		return ProjectSummary{
-			ID:                 id,
-			Root:               canon,
-			Name:               filepath.Base(canon),
+			ID:                 existing.id,
+			Root:               existing.root,
+			Name:               filepath.Base(existing.root),
 			Running:            true,
 			Direct:             true,
 			ActiveAgents:       stats.ActiveAgents,
@@ -363,26 +275,34 @@ func (h *Hub) OpenProject(ctx context.Context, rawDir string) (ProjectSummary, e
 			PendingReviews:     stats.PendingReviews,
 		}, nil
 	}
-	if h.spawnFn == nil {
-		return ProjectSummary{}, errors.New("daemon spawning is not configured")
+	if factory == nil {
+		return ProjectSummary{}, errors.New("opening additional projects is not configured")
 	}
-	id, sock, err := h.spawnFn(ctx, canon)
-	if err != nil {
-		return ProjectSummary{}, err
+	mgr, ferr := factory(canon)
+	if ferr != nil {
+		return ProjectSummary{}, ferr
 	}
-	_ = daemon.UpdateRecentProject(h.cfgPath, canon, false)
-	status, _ := daemon.Ping(sock, 2*time.Second)
+	id := stableProjectID(canon)
+	if hookBase != "" {
+		mgr.SetHookBridge(hookURLForProject(hookBase, id), hookTok, hookCLI)
+	}
+	nb := NewDirectBackend(id, canon, mgr)
+	h.mu.Lock()
+	if h.directMap == nil {
+		h.directMap = map[string]*DirectBackend{}
+	}
+	h.directMap[id] = nb
+	h.mu.Unlock()
+	stats := mgr.GlobalStats()
 	return ProjectSummary{
 		ID:                 id,
 		Root:               canon,
 		Name:               filepath.Base(canon),
 		Running:            true,
-		Recent:             true,
-		ActiveAgents:       status.ActiveAgents,
-		PendingPermissions: status.PendingPermissions,
-		AgentErrors:        status.AgentErrors,
-		UnreadDone:         status.UnreadDone,
-		Terminals:          status.Terminals,
-		PendingReviews:     status.PendingReviews,
+		Direct:             true,
+		ActiveAgents:       stats.ActiveAgents,
+		PendingPermissions: stats.PendingPermissions,
+		Terminals:          stats.Terminals,
+		PendingReviews:     stats.PendingReviews,
 	}, nil
 }

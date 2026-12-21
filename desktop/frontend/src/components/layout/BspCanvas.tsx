@@ -1,4 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { Layers } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import type { GUILayoutNode, GUIPaneInfo, GUIWorkspaceTabInfo } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { AgentPane } from '../panes/AgentPane'
@@ -6,7 +8,6 @@ import { DiffPane } from '../panes/DiffPane'
 import { FilesPane } from '../panes/FilesPane'
 import { GroupPane } from '../panes/GroupPane'
 import { InboxPane } from '../panes/InboxPane'
-import { PhaseStubPane } from '../panes/PhaseStubPane'
 import { SettingsPane } from '../panes/SettingsPane'
 import { TerminalPane } from '../panes/TerminalPane'
 import { PaneFrame, type DockZone } from './PaneFrame'
@@ -17,7 +18,13 @@ interface BspCanvasProps {
 }
 
 export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
-  const { focusPane, setLayoutRatio, dockPane } = useWorkbenchStore()
+  const { focusPane, setLayoutRatio, dockPane } = useWorkbenchStore(
+    useShallow((s) => ({
+      focusPane: s.focusPane,
+      setLayoutRatio: s.setLayoutRatio,
+      dockPane: s.dockPane,
+    })),
+  )
   const [draggingUID, setDraggingUID] = useState<string | null>(null)
   const [ratioOverrides, setRatioOverrides] = useState<Record<string, number>>({})
 
@@ -30,21 +37,27 @@ export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
   const renderPaneContent = (pane: GUIPaneInfo) => {
     switch (pane.kind) {
       case 'agent':
-        return <AgentPane pane={pane} />
+        return <AgentPane key={pane.uid} pane={pane} />
       case 'terminal':
-        return <TerminalPane pane={pane} />
+        return <TerminalPane key={pane.uid} pane={pane} />
       case 'diff':
-        return <DiffPane pane={pane} />
+        return <DiffPane key={pane.uid} pane={pane} />
       case 'files':
-        return <FilesPane pane={pane} />
+        return <FilesPane key={pane.uid} pane={pane} />
       case 'group':
-        return <GroupPane pane={pane} />
+        return <GroupPane key={pane.uid} pane={pane} />
       case 'inbox':
-        return <InboxPane pane={pane} />
+        return <InboxPane key={pane.uid} pane={pane} />
       case 'config':
-        return <SettingsPane pane={pane} />
+        return <SettingsPane key={pane.uid} />
       default:
-        return <PhaseStubPane pane={pane} />
+        return (
+          <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-6" style={{ background: 'var(--bg)', color: 'var(--muted)' }}>
+            <Layers size={20} style={{ color: 'var(--accent)' }} />
+            <div className="text-[13px] font-medium" style={{ color: 'var(--fg)' }}>{pane.title || pane.kind}</div>
+            <div className="text-[11.5px]">Unsupported pane kind: {pane.kind}</div>
+          </div>
+        )
     }
   }
 
@@ -53,6 +66,7 @@ export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
     if (!pane) return null
     return (
       <PaneFrame
+        key={pane.uid}
         pane={pane}
         focused={pane.id === tab.activePaneId}
         zoomed={isZoomed}
@@ -98,12 +112,15 @@ export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
         ratioOverrides={ratioOverrides}
         onRatioChange={(key, ratio) => setRatioOverrides((prev) => ({ ...prev, [key]: ratio }))}
         onRatioCommit={(path, key, ratio) => {
-          setRatioOverrides((prev) => {
-            const next = { ...prev }
-            delete next[key]
-            return next
+          setRatioOverrides((prev) => ({ ...prev, [key]: ratio }))
+          void setLayoutRatio(workspaceId, tab.id, path, ratio).finally(() => {
+            setRatioOverrides((prev) => {
+              if (!(key in prev)) return prev
+              const next = { ...prev }
+              delete next[key]
+              return next
+            })
           })
-          void setLayoutRatio(workspaceId, tab.id, path, ratio)
         }}
         renderLeaf={(id) => renderLeaf(id, false)}
       />
@@ -129,6 +146,13 @@ const SplitNode: React.FC<SplitNodeProps> = ({
   renderLeaf,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.()
+    }
+  }, [])
 
   if (node.paneId && !node.left && !node.right) {
     return <div className="w-full h-full min-w-0 min-h-0">{renderLeaf(node.paneId)}</div>
@@ -143,6 +167,7 @@ const SplitNode: React.FC<SplitNodeProps> = ({
 
   const onPointerDown = (e: React.PointerEvent) => {
     e.preventDefault()
+    dragCleanupRef.current?.()
     const el = containerRef.current
     if (!el) return
     const rect = el.getBoundingClientRect()
@@ -156,14 +181,21 @@ const SplitNode: React.FC<SplitNodeProps> = ({
       latest = Math.max(0.15, Math.min(0.85, next))
       onRatioChange(key, latest)
     }
-    const onUp = () => {
+    const cleanup = () => {
       document.body.style.userSelect = prevSelect
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null
+    }
+    const onUp = () => {
+      cleanup()
       onRatioCommit(path, key, latest)
     }
+    dragCleanupRef.current = cleanup
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
   }
 
   return (

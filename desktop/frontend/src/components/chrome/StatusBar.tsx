@@ -1,5 +1,6 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Copy, ExternalLink, Eye, Lock, Unlock } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { openExternalURL } from '../../api/desktop'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 
@@ -16,13 +17,50 @@ export const StatusBar: React.FC = () => {
     toggleSyncInput,
     setSidebarMode,
     setPermissionDrawerOpen,
-    togglePaneKind,
+    focusOrOpenPaneKind,
     showPane,
     openContextMenu,
     toast,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(
+    useShallow((s) => ({
+      connectionStatus: s.connectionStatus,
+      health: s.health,
+      snapshot: s.snapshot,
+      activeTheme: s.activeTheme,
+      density: s.density,
+      glassMaterial: s.glassMaterial,
+      passthroughLock: s.passthroughLock,
+      togglePassthroughLock: s.togglePassthroughLock,
+      toggleSyncInput: s.toggleSyncInput,
+      setSidebarMode: s.setSidebarMode,
+      setPermissionDrawerOpen: s.setPermissionDrawerOpen,
+      focusOrOpenPaneKind: s.focusOrOpenPaneKind,
+      showPane: s.showPane,
+      openContextMenu: s.openContextMenu,
+      toast: s.toast,
+    })),
+  )
 
   const [hiddenOpen, setHiddenOpen] = useState(false)
+  const hiddenRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!hiddenOpen) return
+    const onDocDown = (e: MouseEvent) => {
+      if (hiddenRef.current && !hiddenRef.current.contains(e.target as Node)) {
+        setHiddenOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setHiddenOpen(false)
+    }
+    document.addEventListener('mousedown', onDocDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDocDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [hiddenOpen])
 
   const activeWS = snapshot?.workspaces.find((w) => w.active) || snapshot?.workspaces[0]
   const activeTab = activeWS?.tabs.find((t) => t.active) || activeWS?.tabs[0]
@@ -118,7 +156,7 @@ export const StatusBar: React.FC = () => {
 
         {/* Restore Hidden panes */}
         {hiddenPanes.length > 0 && (
-          <div className="relative">
+          <div ref={hiddenRef} className="relative">
             <button
               type="button"
               onClick={() => setHiddenOpen((v) => !v)}
@@ -176,7 +214,7 @@ export const StatusBar: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => void togglePaneKind('config')}
+          onClick={() => void focusOrOpenPaneKind('config')}
           title="Open Settings & Theme Gallery"
           className="hidden sm:inline opacity-80 hover:opacity-100 hover:underline"
         >

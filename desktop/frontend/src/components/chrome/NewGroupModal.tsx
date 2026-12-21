@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Sparkles, Users, X } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { callRPC } from '../../api/client'
 import type { GroupPresetDTO, GroupResponseDTO } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
@@ -12,7 +13,16 @@ export const NewGroupModal: React.FC = () => {
     refreshGroups,
     openGroupInPane,
     toast,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(
+    useShallow((s) => ({
+      newGroupModalOpen: s.newGroupModalOpen,
+      setNewGroupModalOpen: s.setNewGroupModalOpen,
+      activeProjectId: s.activeProjectId,
+      refreshGroups: s.refreshGroups,
+      openGroupInPane: s.openGroupInPane,
+      toast: s.toast,
+    })),
+  )
 
   const [presets, setPresets] = useState<GroupPresetDTO[]>([])
   const [name, setName] = useState('')
@@ -20,6 +30,15 @@ export const NewGroupModal: React.FC = () => {
   const [mode, setMode] = useState<'parallel' | 'sequential' | 'independent'>('parallel')
   const [preset, setPreset] = useState('')
   const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    if (!newGroupModalOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNewGroupModalOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [newGroupModalOpen, setNewGroupModalOpen])
 
   useEffect(() => {
     if (!newGroupModalOpen || !activeProjectId) return

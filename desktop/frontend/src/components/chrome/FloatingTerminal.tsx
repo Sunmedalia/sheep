@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { Minus, Terminal as TerminalIcon, X } from 'lucide-react'
 import type { GUIPaneInfo } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
@@ -46,21 +47,37 @@ function loadGeometry(widthPct: number, heightPct: number): FloatGeometry {
 }
 
 export const FloatingTerminal: React.FC = () => {
-  const { snapshot, toggleFloatingTerminal, closeFloatingTerminal } = useWorkbenchStore()
+  const { snapshot, toggleFloatingTerminal, closeFloatingTerminal } = useWorkbenchStore(
+    useShallow((s) => ({
+      snapshot: s.snapshot,
+      toggleFloatingTerminal: s.toggleFloatingTerminal,
+      closeFloatingTerminal: s.closeFloatingTerminal,
+    })),
+  )
   const activeWS = snapshot?.workspaces.find((w) => w.active) || snapshot?.workspaces[0]
   const floating = activeWS?.floating
 
   const [geom, setGeom] = useState<FloatGeometry>(() => loadGeometry(floating?.widthPct || 80, floating?.heightPct || 70))
+  const dragCleanupRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
-    if (floating?.visible) {
+    return () => {
+      dragCleanupRef.current?.()
+    }
+  }, [])
+
+  useEffect(() => {
+    const clampToViewport = () => {
       setGeom((prev) => ({
-        x: Math.max(8, Math.min(window.innerWidth - 160, prev.x)),
-        y: Math.max(8, Math.min(window.innerHeight - 100, prev.y)),
-        w: Math.max(360, Math.min(window.innerWidth - 16, prev.w)),
-        h: Math.max(220, Math.min(window.innerHeight - 16, prev.h)),
+        x: Math.max(8, Math.min(Math.max(8, window.innerWidth - 160), prev.x)),
+        y: Math.max(8, Math.min(Math.max(8, window.innerHeight - 100), prev.y)),
+        w: Math.max(360, Math.min(Math.max(360, window.innerWidth - 16), prev.w)),
+        h: Math.max(220, Math.min(Math.max(220, window.innerHeight - 16), prev.h)),
       }))
     }
+    if (floating?.visible) clampToViewport()
+    window.addEventListener('resize', clampToViewport)
+    return () => window.removeEventListener('resize', clampToViewport)
   }, [floating?.visible])
 
   const persistGeom = (g: FloatGeometry) => {
@@ -90,6 +107,7 @@ export const FloatingTerminal: React.FC = () => {
   const startDrag = (e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest('button')) return
     e.preventDefault()
+    dragCleanupRef.current?.()
     const sx = e.clientX
     const sy = e.clientY
     const origin = { ...geom }
@@ -102,18 +120,26 @@ export const FloatingTerminal: React.FC = () => {
       }
       setGeom(latest)
     }
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null
+    }
+    const onUp = () => {
+      cleanup()
       persistGeom(latest)
     }
+    dragCleanupRef.current = cleanup
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
   }
 
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault()
     e.stopPropagation()
+    dragCleanupRef.current?.()
     const sx = e.clientX
     const sy = e.clientY
     const origin = { ...geom }
@@ -126,13 +152,20 @@ export const FloatingTerminal: React.FC = () => {
       }
       setGeom(latest)
     }
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null
+    }
+    const onUp = () => {
+      cleanup()
       persistGeom(latest)
     }
+    dragCleanupRef.current = cleanup
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
   }
 
   return (

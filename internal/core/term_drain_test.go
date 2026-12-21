@@ -101,8 +101,7 @@ func TestStartupFirstByteNotLostAndBoundedBackpressureDrain(t *testing.T) {
 	})
 	defer mgr.Close()
 
-	// UI attached mode: visible terminal stays buffered until UI drains in 64 KiB slices.
-	mgr.SetUIAttached(true)
+	// Background drain consumes terminal output in bounded slices.
 	p := mgr.FocusKind(PaneTerminal)
 	if p == nil {
 		t.Fatal("expected terminal pane")
@@ -203,7 +202,6 @@ func TestBackgroundHiddenTabConsumesVTWithoutTriggeringForegroundNotify(t *testi
 	})
 	defer mgr.Close()
 
-	mgr.SetUIAttached(true)
 	p := mgr.FocusKind(PaneTerminal)
 	if p == nil {
 		t.Fatal("expected terminal pane")
@@ -270,7 +268,6 @@ func TestOSCNotificationDuringConcurrentSnapshotAndWritersDoesNotDeadlock(t *tes
 	})
 	defer mgr.Close()
 
-	mgr.SetUIAttached(true)
 	p := mgr.FocusKind(PaneTerminal)
 	if p == nil {
 		t.Fatal("expected terminal pane")
@@ -351,7 +348,6 @@ func TestVisibleToHiddenTransitionWithPendingOutputDoesNotStall(t *testing.T) {
 	})
 	defer mgr.Close()
 
-	mgr.SetUIAttached(true)
 	p := mgr.FocusKind(PaneTerminal)
 	if p == nil {
 		t.Fatal("expected terminal pane")
@@ -359,17 +355,26 @@ func TestVisibleToHiddenTransitionWithPendingOutputDoesNotStall(t *testing.T) {
 	tab := p.ActiveTerminal()
 	tb := wsBackend.lastBackend()
 
-	// Write output while pane is visible so outPending flips false->true BEFORE
-	// any UI frame drains it.
+	// In GUI-only mode the background drainer continuously consumes PTY output
+	// for every tab (no TUI visibility gate). Verify output written before
+	// hiding is drained promptly into the VT screen.
 	if _, err := tb.pw.Write([]byte("VISIBLE_BEFORE_HIDE\r\n")); err != nil {
 		t.Fatalf("write failed: %v", err)
 	}
+	beforeSeen := false
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && !tab.Session.HasPendingOutput() {
+	for time.Now().Before(deadline) {
+		tab.VTMu.Lock()
+		cap := tab.Session.CaptureScreen(terminal.CaptureOptions{ScrollbackLines: 20})
+		tab.VTMu.Unlock()
+		if strings.Contains(cap.Text, "VISIBLE_BEFORE_HIDE") {
+			beforeSeen = true
+			break
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if !tab.Session.HasPendingOutput() {
-		t.Fatal("expected output pending before hiding pane")
+	if !beforeSeen {
+		t.Fatal("expected background drain to deliver VISIBLE_BEFORE_HIDE before hiding pane")
 	}
 
 	// Hide pane WITHOUT draining it first; then blast >600 KiB (>512 KiB buffer).

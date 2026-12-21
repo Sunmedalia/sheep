@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 
 interface ResizableSplitProps {
   storageKey: string
@@ -11,7 +11,6 @@ interface ResizableSplitProps {
   className?: string
   primaryClassName?: string
   secondaryClassName?: string
-  dividerStyle?: React.CSSProperties
 }
 
 function readSavedWidth(storageKey: string, fallback: number, min: number, max: number): number {
@@ -37,6 +36,13 @@ export const ResizableSplit: React.FC<ResizableSplitProps> = ({
   secondaryClassName = '',
 }) => {
   const [width, setWidth] = useState(() => readSavedWidth(storageKey, defaultWidth, minWidth, maxWidth))
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.()
+    }
+  }, [])
 
   const persist = (w: number) => {
     try {
@@ -48,6 +54,7 @@ export const ResizableSplit: React.FC<ResizableSplitProps> = ({
 
   const startDrag = (e: React.PointerEvent) => {
     e.preventDefault()
+    dragCleanupRef.current?.()
     const startX = e.clientX
     const startW = width
     let latest = startW
@@ -58,14 +65,21 @@ export const ResizableSplit: React.FC<ResizableSplitProps> = ({
       latest = Math.max(minWidth, Math.min(maxWidth, Math.round(startW + delta)))
       setWidth(latest)
     }
-    const onUp = () => {
+    const cleanup = () => {
       document.body.style.userSelect = prevUserSelect
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null
+    }
+    const onUp = () => {
+      cleanup()
       persist(latest)
     }
+    dragCleanupRef.current = cleanup
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
   }
 
   const resetWidth = () => {

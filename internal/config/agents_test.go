@@ -3,7 +3,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -107,16 +106,5 @@ func TestSaveDefaultAgentAndReview(t *testing.T) {
 	}
 	if cfg.DefaultAgent != NativeAgentID || cfg.AgentReview.EffectiveAutoSaveOnReject() || cfg.AgentReview.EffectiveViewMode() != "split" {
 		t.Fatalf("unexpected loaded config: %+v", cfg)
-	}
-}
-
-func TestDoctorOmitsRemovedACPAgents(t *testing.T) {
-	cfg := Default()
-	report := Doctor(cfg)
-	if !strings.Contains(report, "dodo (built-in agent):") {
-		t.Fatalf("expected Doctor report to include built-in dodo agent section, got:\n%s", report)
-	}
-	if strings.Contains(report, "External ACP Agents:") {
-		t.Fatalf("expected Doctor report to omit removed External ACP Agents section, got:\n%s", report)
 	}
 }

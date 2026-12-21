@@ -11,14 +11,6 @@ import (
 	"dodo/internal/toolpath"
 )
 
-func ValidActivityIconMode(mode string) bool {
-	switch mode {
-	case "auto", "nerd", "unicode", "ascii":
-		return true
-	}
-	return false
-}
-
 func ValidDesktopNotificationMode(mode string) bool {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "", "auto", "always", "off":
@@ -36,20 +28,6 @@ func (c Config) EffectiveDesktopNotifications() string {
 	default:
 		return "auto"
 	}
-}
-
-func ResolveActivityIcons(mode string, caps terminal.IconCapabilities) string {
-	if caps.ExplicitOverride && (caps.ActivityIcons == "nerd" || caps.ActivityIcons == "unicode" || caps.ActivityIcons == "ascii") {
-		return caps.ActivityIcons
-	}
-	switch mode {
-	case "nerd", "unicode", "ascii":
-		return mode
-	}
-	if caps.ActivityIcons == "nerd" || caps.ActivityIcons == "unicode" || caps.ActivityIcons == "ascii" {
-		return caps.ActivityIcons
-	}
-	return "unicode"
 }
 
 type Theme struct {
@@ -98,9 +76,6 @@ type Config struct {
 	FilePath                   string                     `json:"-"`
 	ProjectFilePath            string                     `json:"-"`
 	Schema                     string                     `json:"$schema,omitempty"`
-	ActivityIcons              string                     `json:"activityIcons"`
-	MouseCapture               bool                       `json:"mouseCapture"`
-	SidebarShowPanes           bool                       `json:"sidebarShowPanes,omitempty"`
 	DesktopNotifications       string                     `json:"desktopNotifications,omitempty"`
 	TrustedFolders             []string                   `json:"trustedFolders,omitempty"`
 	Shell                      string                     `json:"shell"`
@@ -108,13 +83,10 @@ type Config struct {
 	ShellIntegration           *bool                      `json:"shellIntegration,omitempty"`
 	TerminalScrollback         int                        `json:"terminalScrollback,omitempty"`
 	TerminalNotificationsInbox *bool                      `json:"terminalNotificationsInbox,omitempty"`
-	SessionRestore             string                     `json:"sessionRestore,omitempty"`   // "prompt" (default) | "auto" | "off"
-	WindowSizePolicy           string                     `json:"windowSizePolicy,omitempty"` // "smallest" (default) | "latest"
-	MultiClientMode            string                     `json:"multiClientMode,omitempty"`  // "mirror" (default) | "independent"
+	SessionRestore             string                     `json:"sessionRestore,omitempty"` // "prompt" (default) | "auto" | "off"
 	ExtraPaths                 []string                   `json:"extraPaths,omitempty"`
 	Tools                      map[string]string          `json:"tools,omitempty"`
 	Theme                      Theme                      `json:"theme"`
-	Keybindings                map[string]string          `json:"keybindings,omitempty"`
 	Worktree                   WorktreeConfig             `json:"worktree,omitempty"`
 	Scripts                    map[string]ProjectScript   `json:"scripts,omitempty"`
 	Agents                     map[string]AgentConfig     `json:"agents,omitempty"`
@@ -145,17 +117,12 @@ func (c Config) HasUntrustedSkippedKey(key string) bool {
 func Default() Config {
 	sh := terminal.DefaultShell()
 	return Config{
-		ActivityIcons:        "auto",
-		MouseCapture:         true,
 		DesktopNotifications: "auto",
 		Shell:                sh,
 		ShellIntegration:     BoolPtr(true),
 		TerminalScrollback:   10000,
 		SessionRestore:       "prompt",
-		WindowSizePolicy:     "smallest",
-		MultiClientMode:      "mirror",
 		Theme:                ThemePresets()[0].Theme,
-		Keybindings:          map[string]string{},
 		Agents:               DefaultAgents(),
 		NativeAgent:          DefaultNativeAgentConfig(),
 	}
@@ -288,125 +255,3 @@ func validateToolsMap(prefix string, tools map[string]string) error {
 }
 
 func BoolPtr(v bool) *bool { return &v }
-
-// DoctorOptions supplies workspace and resolver context to DoctorWithOptions.
-type DoctorOptions struct {
-	WorkspaceRoot string
-	Trusted       bool
-	Resolver      *toolpath.Resolver
-}
-
-func Doctor(c Config) string {
-	return DoctorWithOptions(c, DoctorOptions{})
-}
-
-func DoctorWithOptions(c Config, opts DoctorOptions) string {
-	r := opts.Resolver
-	if r == nil {
-		r = toolpath.NewResolver(c.ToolResolverConfig(false))
-	}
-	out := "dodo environment check\n\nCore tools:\n"
-	for _, tool := range []struct {
-		id   string
-		name string
-	}{
-		{"git", "git"},
-		{"rg", "rg"},
-		{"", c.Shell},
-	} {
-		cmdName := strings.TrimSpace(tool.name)
-		if cmdName == "" {
-			continue
-		}
-		res, e := r.Resolve(toolpath.ResolveRequest{
-			ToolID:  tool.id,
-			Primary: toolpath.Candidate{Command: cmdName},
-		})
-		if e != nil {
-			out += fmt.Sprintf("  %-22s MISSING\n", cmdName)
-		} else {
-			out += fmt.Sprintf("  %-22s %s %s\n", cmdName, res.Path, res.Tag())
-		}
-	}
-
-	out += "\ndodo (built-in agent):\n"
-	if !c.NativeAgent.IsEnabled() {
-		out += "  Status:                disabled (nativeAgent.enabled = false)\n"
-	}
-	provID, provCfg, model := ResolveActiveNativeProvider(c.NativeAgent, c.AgentSecrets)
-	if provID != "" {
-		_, keySrc := ResolveProviderAPIKey(provID, provCfg, c.AgentSecrets)
-		if keySrc == "" {
-			keySrc = "no key needed / unconfigured"
-		}
-		effort := c.NativeAgent.ReasoningEffort
-		if effort == "" {
-			effort = "default"
-		}
-		out += fmt.Sprintf("  Active provider:       %s (%s) [%s]\n", provID, model, keySrc)
-		out += fmt.Sprintf("  Mode / Effort / UI:    %s · effort=%s · thinking=%s\n",
-			c.NativeAgent.EffectiveMode(), effort, c.NativeAgent.UI.EffectiveThinkingDisplay())
-		if c.NativeAgent.SubagentProvider != "" || c.NativeAgent.SubagentModel != "" {
-			out += fmt.Sprintf("  Subagent override:     %s / %s\n", c.NativeAgent.SubagentProvider, c.NativeAgent.SubagentModel)
-		}
-		out += fmt.Sprintf("  MCP / Hooks / Skills:  %d MCP server(s), %d hook(s), %d disabled skill(s)\n",
-			len(c.NativeAgent.MCPServers), len(c.NativeAgent.Hooks), len(c.NativeAgent.Skills.Disabled))
-	} else {
-		out += "  Active provider:       not configured (open Settings → Providers to add a provider and model)\n"
-	}
-	providers := c.NativeAgent.Providers
-	out += "\nConfigured LLM Providers:\n"
-	if len(providers) == 0 {
-		out += "  (none — open Settings → Providers to add a connection)\n"
-	} else {
-		for _, id := range SortedProviderIDs(providers) {
-			p := providers[id]
-			if p.Disabled {
-				out += fmt.Sprintf("  %-22s disabled\n", id)
-				continue
-			}
-			_, src := ResolveProviderAPIKey(id, p, c.AgentSecrets)
-			if src == "" {
-				if ProviderIsLocal(p) {
-					src = "local"
-				} else {
-					src = "no key"
-				}
-			}
-			marker := " "
-			if id == provID {
-				marker = "*"
-			}
-			boundCount := len(c.NativeAgent.ModelsForProvider(id))
-			out += fmt.Sprintf(" %s%-21s %-16s models=%-4d [%s]\n", marker, id, p.Kind, boundCount, src)
-		}
-	}
-	models := c.NativeAgent.EffectiveModels()
-	out += "\nConfigured Models:\n"
-	if len(models) == 0 {
-		out += "  (none — open Settings → Providers to add a model)\n"
-	} else {
-		for _, m := range models {
-			marker := " "
-			if m.Provider == provID && m.ID == model {
-				marker = "*"
-			}
-			status := ""
-			if m.Disabled {
-				status = " [disabled]"
-			}
-			out += fmt.Sprintf(" %s%-21s %s%s\n", marker, m.Provider, m.ID, status)
-		}
-	}
-	if len(c.LoadWarnings) > 0 {
-		out += "\nConfig Warnings:\n"
-		for _, w := range c.LoadWarnings {
-			out += "  ! " + w + "\n"
-		}
-	}
-
-	caps := terminal.DetectCurrentIconCapabilities()
-	effIcons := ResolveActivityIcons(c.ActivityIcons, caps)
-	out += fmt.Sprintf("\nTerminal:                %s (icons: %s)\n", caps.Terminal, effIcons)
-	return out
-}

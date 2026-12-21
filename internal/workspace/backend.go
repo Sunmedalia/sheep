@@ -7,7 +7,6 @@ import (
 	"os"
 	"time"
 
-	"dodo/internal/config"
 	gitservice "dodo/internal/git"
 	"dodo/internal/search"
 	"dodo/internal/terminal"
@@ -193,8 +192,6 @@ type Backend interface {
 	StartTerminalWithOptions(ctx context.Context, opts terminal.StartOptions) (*terminal.Session, error)
 
 	// Environment & Toolchain
-	Doctor(ctx context.Context, cfg config.Config) (string, error)
-	DoctorWithOptions(ctx context.Context, cfg config.Config, opts config.DoctorOptions) (string, error)
 	ToolResolver() *toolpath.Resolver
 	LookPath(ctx context.Context, command string) (string, error)
 

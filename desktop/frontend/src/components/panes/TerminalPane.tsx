@@ -24,6 +24,7 @@ import {
 import { openExternalURL } from '../../api/desktop'
 import type { GUIPaneInfo } from '../../api/types'
 import { connectPTYStream, type PTYStreamHandle } from '../../api/pty'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { themeToXterm } from '../../theme/applyTheme'
 
@@ -33,6 +34,7 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
     activeTheme,
     previewTheme,
     glassMaterial,
+    terminalScrollback,
     passthroughLock,
     ptyTabOp,
     sendPTYInput,
@@ -42,7 +44,22 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
     openContextMenu,
     requestConfirm,
     toast,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(useShallow((s) => ({
+    activeProjectId: s.activeProjectId,
+    activeTheme: s.activeTheme,
+    previewTheme: s.previewTheme,
+    glassMaterial: s.glassMaterial,
+    terminalScrollback: s.terminalScrollback,
+    passthroughLock: s.passthroughLock,
+    ptyTabOp: s.ptyTabOp,
+    sendPTYInput: s.sendPTYInput,
+    splitPane: s.splitPane,
+    respawnPane: s.respawnPane,
+    togglePassthroughLock: s.togglePassthroughLock,
+    openContextMenu: s.openContextMenu,
+    requestConfirm: s.requestConfirm,
+    toast: s.toast,
+  })))
 
   const hostRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<XTerm | null>(null)
@@ -62,10 +79,12 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
 
   const passthroughRef = useRef(passthroughLock)
   passthroughRef.current = passthroughLock
+  const hasInitRef = useRef(false)
 
   useEffect(() => {
     if (!hostRef.current || !activeProjectId || !pane.uid) return
     setExitedCode(null)
+    hasInitRef.current = false
 
     const term = new XTerm({
       cursorBlink: true,
@@ -75,7 +94,7 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
       lineHeight: 1.25,
       allowProposedApi: true,
       allowTransparency: true,
-      scrollback: 10000,
+      scrollback: terminalScrollback || 10000,
       theme: themeToXterm(effectiveTheme, glassMaterial),
     })
 
@@ -117,7 +136,7 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'b') return false
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'p') return false
       if (ev.altKey && !ev.ctrlKey && !ev.metaKey) {
-        if (/^[1-9vszwpdfgitr,]$/i.test(ev.key) || ev.code === 'Space') return false
+        if (/^(Digit[1-9]|Key[VSDFGITRZPNW]|Comma|Space)$/.test(ev.code)) return false
       }
       return true
     })
@@ -148,7 +167,12 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
       },
       onControl: (ev) => {
         if (ev.type === 'pty.init') {
+          if (hasInitRef.current) {
+            term.reset()
+          }
+          hasInitRef.current = true
           if (ev.exited) setExitedCode(ev.exitCode ?? 0)
+          else setExitedCode(null)
           window.requestAnimationFrame(doFit)
         } else if (ev.type === 'pty.exited') {
           setExitedCode(ev.exitCode ?? 0)
@@ -188,12 +212,18 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProjectId, pane.uid, activeTabID])
 
-  // Live theme & glass material sync without reconnecting PTY.
+  // Live theme, scrollback & glass material sync without reconnecting PTY.
   useEffect(() => {
     if (termRef.current) {
       termRef.current.options.theme = themeToXterm(effectiveTheme, glassMaterial)
     }
   }, [effectiveTheme, glassMaterial])
+
+  useEffect(() => {
+    if (termRef.current) {
+      termRef.current.options.scrollback = terminalScrollback || 10000
+    }
+  }, [terminalScrollback])
 
   const tabs = pane.terminalTabs || []
 
@@ -473,6 +503,22 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
         }}
       >
         <div ref={hostRef} className="dodo-xterm-host" />
+        {wsStatus === 'closed' && exitedCode === null && (
+          <div
+            className="absolute bottom-2 left-3 z-20 px-2.5 py-1 rounded text-[11px] flex items-center gap-2"
+            style={{ background: 'var(--surface)', border: '1px solid var(--warning)', color: 'var(--warning)' }}
+          >
+            <span>Disconnected</span>
+            <button
+              type="button"
+              onClick={() => streamRef.current?.reconnect()}
+              className="px-2 py-0.5 rounded font-semibold hover:brightness-95"
+              style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+            >
+              Reconnect
+            </button>
+          </div>
+        )}
         {exitedCode !== null && (
           <div
             className="absolute bottom-2 right-3 px-2.5 py-1 rounded text-[11px] font-mono-code"

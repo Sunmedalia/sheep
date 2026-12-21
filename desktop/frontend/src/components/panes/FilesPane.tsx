@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ChevronDown,
   ChevronRight,
@@ -20,12 +20,33 @@ import type {
   GUIFilesTreeResponse,
   GUIPaneInfo,
 } from '../../api/types'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { ResizableSplit } from '../shared/ResizableSplit'
 import { SyntaxLine } from '../shared/SyntaxLine'
 
 export const FilesPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
-  const { activeProjectId, insertCitation, openContextMenu, isDesktop, toast } = useWorkbenchStore()
+  const {
+    activeProjectId,
+    filesOpenRevision,
+    pendingFileJump,
+    clearPendingFileJump,
+    insertCitation,
+    openContextMenu,
+    isDesktop,
+    toast,
+  } = useWorkbenchStore(useShallow((s) => ({
+    activeProjectId: s.activeProjectId,
+    filesOpenRevision: s.filesOpenRevision,
+    pendingFileJump: s.pendingFileJump,
+    clearPendingFileJump: s.clearPendingFileJump,
+    insertCitation: s.insertCitation,
+    openContextMenu: s.openContextMenu,
+    isDesktop: s.isDesktop,
+    toast: s.toast,
+  })))
+
+  const previewScrollRef = useRef<HTMLDivElement>(null)
 
   const [tree, setTree] = useState<GUIFilesTreeResponse | null>(null)
   const [filter, setFilter] = useState('')
@@ -83,7 +104,27 @@ export const FilesPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     void loadTree({ refresh: false })
     void loadCurrentFile()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeProjectId, pane.uid])
+  }, [activeProjectId, pane.uid, filesOpenRevision])
+
+  useEffect(() => {
+    if (!pendingFileJump?.line || !file?.relPath) return
+    const targetLine = pendingFileJump.line
+    const normJump = (pendingFileJump.path || '').replace(/\\/g, '/').replace(/^\.\//, '')
+    const normRel = file.relPath.replace(/\\/g, '/').replace(/^\.\//, '')
+    const normAbs = (file.absPath || '').replace(/\\/g, '/')
+    if (normJump && !normRel.endsWith(normJump) && !normAbs.endsWith(normJump)) {
+      return
+    }
+    setSelAnchor(targetLine)
+    setSelEnd(targetLine)
+    clearPendingFileJump()
+    window.requestAnimationFrame(() => {
+      const row = previewScrollRef.current?.querySelector(`[data-line-num="${targetLine}"]`)
+      if (row && typeof row.scrollIntoView === 'function') {
+        row.scrollIntoView({ block: 'center' })
+      }
+    })
+  }, [pendingFileJump, file, clearPendingFileJump])
 
   useEffect(() => {
     const id = window.setTimeout(() => {
@@ -255,6 +296,7 @@ export const FilesPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
       </div>
 
       <div
+        ref={previewScrollRef}
         className="flex-1 min-h-0 overflow-auto font-mono-code text-[12px] leading-[1.55]"
         onContextMenu={(e) => {
           if (!file?.relPath) return
@@ -314,6 +356,7 @@ export const FilesPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
               return (
                 <div
                   key={ln}
+                  data-line-num={ln}
                   className="flex hover:bg-[color-mix(in_srgb,var(--raised)_55%,transparent)]"
                   style={{
                     background: selected ? 'color-mix(in srgb, var(--accent) 16%, transparent)' : undefined,

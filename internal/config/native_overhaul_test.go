@@ -124,12 +124,3 @@ func TestAllowInsecureHTTPForLANEndpoint(t *testing.T) {
 		t.Fatal("expected AllowInsecureHTTP preserved")
 	}
 }
-
-func TestDoctorShowsProvidersAndWarnings(t *testing.T) {
-	cfg := Default()
-	cfg.LoadWarnings = []string{"sample warning"}
-	out := DoctorWithOptions(cfg, DoctorOptions{})
-	if !strings.Contains(out, "Configured LLM Providers:") || !strings.Contains(out, "sample warning") {
-		t.Fatalf("expected doctor output to include providers and warnings:\n%s", out)
-	}
-}

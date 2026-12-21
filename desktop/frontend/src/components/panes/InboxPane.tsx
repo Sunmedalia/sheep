@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { callRPC } from '../../api/client'
 import type { GUIPaneInfo, InboxMessageDTO, MuxInboxResponseDTO } from '../../api/types'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { ResizableSplit } from '../shared/ResizableSplit'
 
@@ -67,7 +68,14 @@ function kindBadgeColor(kind?: string): string {
 }
 
 export const InboxPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
-  const { activeProjectId, inboxRevision, openFileInPane, openContextMenu, refreshSnapshot, toast } = useWorkbenchStore()
+  const { activeProjectId, inboxRevision, openFileInPane, openContextMenu, refreshSnapshot, toast } = useWorkbenchStore(useShallow((s) => ({
+    activeProjectId: s.activeProjectId,
+    inboxRevision: s.inboxRevision,
+    openFileInPane: s.openFileInPane,
+    openContextMenu: s.openContextMenu,
+    refreshSnapshot: s.refreshSnapshot,
+    toast: s.toast,
+  })))
 
   const [messages, setMessages] = useState<InboxMessageDTO[]>([])
   const [loading, setLoading] = useState(false)
@@ -232,7 +240,7 @@ export const InboxPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   }
 
   return (
-    <div className="w-full h-full flex flex-col min-h-0" style={{ background: 'transparent', color: 'var(--fg)' }} data-testid="pane-inbox">
+    <div className="w-full h-full flex flex-col min-h-0" style={{ background: 'transparent', color: 'var(--fg)' }} data-testid="pane-inbox-body">
       {/* Toolbar */}
       <div
         className="px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0"

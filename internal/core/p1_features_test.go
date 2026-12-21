@@ -179,29 +179,6 @@ func TestMuxWaitBlockedAndStalledSemantics(t *testing.T) {
 	}
 }
 
-func TestMuxPromptValidation(t *testing.T) {
-	mgr := NewWorkspaceManager(ManagerOptions{
-		Root:        t.TempDir(),
-		Config:      config.Default(),
-		SkipTermPTY: true,
-	})
-	defer mgr.Close()
-
-	if _, err := mgr.muxPrompt(context.Background(), daemon.MuxPromptRequest{Prompt: "   "}); err == nil {
-		t.Fatal("expected error for empty prompt")
-	}
-	filesPane, err := mgr.SplitActive(SplitHorizontal, PaneFiles)
-	if err != nil {
-		t.Fatalf("SplitActive(files): %v", err)
-	}
-	if _, err := mgr.muxPrompt(context.Background(), daemon.MuxPromptRequest{
-		Target: filesPane.ScopeRef(mgr.ActiveWorkspace().ID),
-		Prompt: "hello",
-	}); err == nil {
-		t.Fatal("expected error prompting a Files pane")
-	}
-}
-
 func TestWorkspacePSOverviewAggregation(t *testing.T) {
 	repo := initTestGitRepo(t)
 	mgr := NewWorkspaceManager(ManagerOptions{

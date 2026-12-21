@@ -705,3 +705,63 @@ func (m *WorkspaceManager) RenameWorkspace(wsID int, title string) bool {
 	}
 	return found
 }
+
+func (m *WorkspaceManager) resolveWorkspaceTabLocked(wsID, tabID int) (*Workspace, *WorkspaceTab) {
+	var ws *Workspace
+	if wsID > 0 {
+		for _, cand := range m.workspaces {
+			if cand.ID == wsID {
+				ws = cand
+				break
+			}
+		}
+	}
+	if ws == nil {
+		ws = m.activeWorkspaceLocked()
+	}
+	if ws == nil {
+		return nil, nil
+	}
+	var tab *WorkspaceTab
+	if tabID > 0 {
+		for _, t := range ws.tabs {
+			if t.ID == tabID {
+				tab = t
+				break
+			}
+		}
+	}
+	if tab == nil {
+		tab = ws.WorkspaceTab
+	}
+	if tab == nil && len(ws.tabs) > 0 {
+		tab = ws.tabs[0]
+	}
+	return ws, tab
+}
+
+func (m *WorkspaceManager) newTabIn(wsID int, kind PaneKind, activateGlobal bool, opts terminalSpawnOpts) (*Pane, int) {
+	if kind == "" {
+		kind = PaneAgent
+	}
+	m.mu.Lock()
+	ws, _ := m.resolveWorkspaceTabLocked(wsID, 0)
+	if ws == nil {
+		m.mu.Unlock()
+		return nil, 0
+	}
+	tab := &WorkspaceTab{ID: ws.nextTabID}
+	ws.nextTabID++
+	opts.interactive = true
+	p := m.newPaneWithOptsLocked(ws, tab, kind, opts)
+	tab.Layout = &LayoutNode{PaneID: p.ID}
+	tab.ActivePaneID = p.ID
+	ws.tabs = append(ws.tabs, tab)
+	if activateGlobal {
+		ws.WorkspaceTab = tab
+	}
+	newTabID := tab.ID
+	m.mu.Unlock()
+	m.emitChange()
+	return p, newTabID
+}

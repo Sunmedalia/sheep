@@ -204,10 +204,11 @@ func TestGroupSessionSnapshotRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	mgr := newTestGroupManager(t, dir)
 	ws := mgr.ActiveWorkspace()
-	p, _, _, _ := mgr.FocusOrOpenTabWithKindIn(ws.ID, ws.WorkspaceTab.ID, PaneGroup, true)
+	p, _, _ := mgr.FocusOrOpenTabWithKind(PaneGroup)
 	if p == nil || p.Kind != PaneGroup {
 		t.Fatalf("expected PaneGroup, got %+v", p)
 	}
+	_ = ws
 	p.GroupID = "grp_abc123def456"
 	snap := mgr.DumpWorkbenchSnapshot(nil)
 

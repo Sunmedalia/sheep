@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Play, RefreshCw, RotateCw, Search, ShieldAlert, Terminal, X } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { callRPC } from '../../api/client'
 import type { MuxScriptInfoDTO, MuxScriptsResponseDTO } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
@@ -11,7 +12,24 @@ export const ScriptsModal: React.FC = () => {
     setScriptsModalOpen,
     refreshSnapshot,
     toast,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(
+    useShallow((s) => ({
+      activeProjectId: s.activeProjectId,
+      scriptsModalOpen: s.scriptsModalOpen,
+      setScriptsModalOpen: s.setScriptsModalOpen,
+      refreshSnapshot: s.refreshSnapshot,
+      toast: s.toast,
+    })),
+  )
+
+  useEffect(() => {
+    if (!scriptsModalOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setScriptsModalOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [scriptsModalOpen, setScriptsModalOpen])
 
   const [data, setData] = useState<MuxScriptsResponseDTO | null>(null)
   const [loading, setLoading] = useState(false)

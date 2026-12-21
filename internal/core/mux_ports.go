@@ -114,7 +114,3 @@ func (m *WorkspaceManager) ListListeningPorts(wsTarget string) (daemon.MuxPortsR
 		Ports:    ports,
 	}, nil
 }
-
-func (m *WorkspaceManager) muxPorts(req daemon.MuxPortsRequest) (daemon.MuxPortsResponse, error) {
-	return m.ListListeningPorts(req.Workspace)
-}

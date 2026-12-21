@@ -29,11 +29,14 @@ export interface PTYStreamHandle {
   sendInput: (text: string) => void
   sendBytes: (bytes: Uint8Array) => void
   sendResize: (cols: number, rows: number) => void
+  reconnect: () => void
   close: () => void
 }
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
+
+const MAX_AUTO_RETRIES = 10
 
 export function connectPTYStream(opts: PTYStreamOptions): PTYStreamHandle {
   const cfg = getDesktopConfig()
@@ -66,16 +69,26 @@ export function connectPTYStream(opts: PTYStreamOptions): PTYStreamHandle {
 
   const open = () => {
     if (closed) return
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
     opts.onStatus?.('connecting')
-    ws = new WebSocket(url)
-    ws.binaryType = 'arraybuffer'
+    const socket = new WebSocket(url)
+    ws = socket
+    socket.binaryType = 'arraybuffer'
 
-    ws.onopen = () => {
+    socket.onopen = () => {
+      if (closed || ws !== socket) {
+        socket.close()
+        return
+      }
       attempt = 0
       opts.onStatus?.('open')
     }
 
-    ws.onmessage = (ev) => {
+    socket.onmessage = (ev) => {
+      if (closed || ws !== socket) return
       if (!(ev.data instanceof ArrayBuffer)) return
       const view = new Uint8Array(ev.data)
       if (view.length === 0) return
@@ -93,17 +106,18 @@ export function connectPTYStream(opts: PTYStreamOptions): PTYStreamHandle {
       }
     }
 
-    ws.onclose = () => {
-      if (closed) return
+    socket.onclose = () => {
+      if (closed || ws !== socket) return
       opts.onStatus?.('closed')
-      if (attempt < 4) {
+      if (attempt < MAX_AUTO_RETRIES) {
         attempt++
-        reconnectTimer = window.setTimeout(open, 500 * attempt)
+        const delay = Math.min(400 * Math.pow(1.5, attempt - 1), 6000)
+        reconnectTimer = window.setTimeout(open, delay)
       }
     }
 
-    ws.onerror = () => {
-      ws?.close()
+    socket.onerror = () => {
+      if (ws === socket) socket.close()
     }
   }
 
@@ -117,12 +131,23 @@ export function connectPTYStream(opts: PTYStreamOptions): PTYStreamHandle {
       const payload = encoder.encode(JSON.stringify({ type: 'resize', cols, rows }))
       sendFramed(WS_FRAME_CONTROL, payload)
     },
+    reconnect: () => {
+      if (closed) return
+      attempt = 0
+      if (ws) {
+        ws.onclose = null
+        ws.close()
+        ws = null
+      }
+      open()
+    },
     close: () => {
       closed = true
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer)
       if (ws) {
         ws.onclose = null
         ws.close()
+        ws = null
       }
     },
   }

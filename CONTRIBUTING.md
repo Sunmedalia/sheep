@@ -1,55 +1,28 @@
-# Contributing to Dodo
+# Contributing to Sheep Desktop
 
-Keep editor mutations on the UI event loop. File IO, Git operations, language
-servers and plugins must deliver bounded background results and reject stale
-results before modifying editor state. Preserve uncommitted working-tree changes,
-unsaved buffers, Unicode grapheme boundaries and existing undo semantics.
+Thank you for contributing to Sheep Desktop.
 
-## Local checks
+## Repository Layout
 
-```sh
-make check
-make smoke
+- `cmd/sheep-engine/` — Engine entrypoint (`--desktop-engine`, `--watch-stdin`, `hook emit`, `--version`).
+- `internal/` — Go backend packages (core workbench, agent runtime, guiserver, terminal emulation, orchestration, config, review, search).
+- `desktop/` — Wails v3 native desktop shell (`desktop/go.mod`) and macOS bundling script.
+- `desktop/frontend/` — React 19, TypeScript, Zustand, Tailwind CSS, xterm.js, and Vitest test suite.
+
+## Development Workflow
+
+1. Run `gofmt -l cmd internal desktop` to ensure Go formatting is clean.
+2. Keep configuration decoding backward-compatible (do not reject unknown keys from older configs).
+3. Put regression tests next to the package or in `desktop/frontend/src/__tests__/`.
+4. Always build `desktop/frontend/dist` before running `cd desktop && go vet ./...` or bundling, since `desktop/embed.go` embeds `all:frontend/dist`.
+
+## Verification Checklist
+
+```bash
 go mod verify
+go test -race -count=1 ./...
+go vet ./...
+cd desktop/frontend && pnpm typecheck && pnpm test && pnpm build
+cd desktop && go vet ./...
+make build-desktop
 ```
-
-Use focused tests during development, then run these gates before submitting.
-The existing CI runs them on macOS and Linux. Changes to rendering should be
-checked in both a dark and a light theme, with keyboard and mouse input and a
-narrow terminal. `DODO_PREVIEW_DIR=/absolute/output/path go test ./internal/ui
--run TestExtensionPreviewArtifact` exports actual extension UI cells for review.
-
-## Plugin changes
-
-Read [Plugin development and release rules](docs/plugins.md) before adding or
-changing a plugin or host capability. Keep manifests compatible with the
-[API v1 schema](docs/plugins/manifest-v1.schema.json), declare only required
-editor permissions, and keep plugin implementations independent of `internal/ui`.
-macOS plugins require the Seatbelt backend: keep file access restricted, network
-denied unless explicitly declared, and never fall back to unrestricted execution.
-Linux currently provides process isolation only; keep this distinction visible.
-Approval covers package contents, so plugin state must live in the disposable
-HOME/TMPDIR. Never pass the editor's credentials or loader environment through.
-
-New examples belong in `examples/<id>/`, must be directly installable and must
-include a README, runtime dependencies, command tests and version history.
-`TestCheckedInPluginExamplesConform` discovers every checked-in example and
-requires its initialization and ping contract to pass in CI. Add any new runtime
-to the CI environment rather than skipping its conformance gate. Keep vendored
-SDK copies in sync with their canonical `sdk/` version.
-
-An extension API change must include matching schema/protocol documentation,
-host validation, an SDK/example update and compatibility tests. Incompatible wire
-changes require a new API version and a migration path. New failure paths need
-regressions for timeouts, protocol failures, process cleanup and isolation from a
-healthy neighboring plugin. On macOS, exercise actual denied file/network access,
-permitted networking, descendant restrictions and unavailable-backend behavior.
-UI changes must cover install, review, enable,
-command execution, stale edits, disable/restart/remove and quarantine recovery.
-
-## Review notes
-
-Explain the final behavior, why it is needed, applicable API/permission changes
-and the checks actually run. Describe remaining platform or dependency gaps.
-Keep unrelated local changes intact; do not include generated binaries, caches or
-personal configuration in the change.

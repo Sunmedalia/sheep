@@ -142,19 +142,20 @@ func (m *WorkspaceManager) guiLaunchTools(root string) []daemon.GUILaunchTool {
 func (m *WorkspaceManager) guiSnapshot() daemon.GUISnapshotResponse {
 	m.mu.RLock()
 	resp := daemon.GUISnapshotResponse{
-		DaemonID:          m.daemonID,
-		Root:              m.root,
-		EventSeq:          m.events.CurrentSeq(),
-		ActiveWorkspaceID: m.activeWSID,
-		ActiveTheme:       strings.TrimSpace(m.cfg.Theme.Name),
-		Workspaces:        make([]daemon.GUIWorkspaceInfo, 0, len(m.workspaces)),
-		Permissions:       make([]daemon.GUIPermissionEntry, 0),
-		Groups:            make([]daemon.GUIGroupSummary, 0),
-		Ports:             make([]daemon.MuxPortInfo, 0),
-		LaunchTools:       make([]daemon.GUILaunchTool, 0),
+		DaemonID:           m.daemonID,
+		Root:               m.root,
+		EventSeq:           m.events.CurrentSeq(),
+		ActiveWorkspaceID:  m.activeWSID,
+		ActiveTheme:        strings.TrimSpace(m.cfg.Theme.GUI),
+		TerminalScrollback: m.cfg.TerminalScrollback,
+		Workspaces:         make([]daemon.GUIWorkspaceInfo, 0, len(m.workspaces)),
+		Permissions:        make([]daemon.GUIPermissionEntry, 0),
+		Groups:             make([]daemon.GUIGroupSummary, 0),
+		Ports:              make([]daemon.MuxPortInfo, 0),
+		LaunchTools:        make([]daemon.GUILaunchTool, 0),
 	}
-	if resp.ActiveTheme == "" {
-		resp.ActiveTheme = "dodo"
+	if resp.ActiveTheme == "" || strings.EqualFold(resp.ActiveTheme, "auto") {
+		resp.ActiveTheme = guiDefaultThemeName
 	}
 	activeRoot := m.root
 	if aws := m.activeWorkspaceLocked(); aws != nil {

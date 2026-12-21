@@ -203,14 +203,7 @@ func TestTerminalExitCascadesTabWorkspacePopupAndLastPane(t *testing.T) {
 	}
 
 	// 4c. Explicitly closing a single-pane terminal workspace via CloseWorkspace
-	// must NOT fire SetLastPaneExitedHandler when its detached terminal exits with code 0.
-	spuriousQuit := make(chan struct{}, 1)
-	mgr.SetLastPaneExitedHandler(func() {
-		select {
-		case spuriousQuit <- struct{}{}:
-		default:
-		}
-	})
+	// cleanly exits its detached terminal without affecting remaining workspaces.
 	wsDetached, wsDetachedPane := mgr.CreateSharedWorkspace("close-ws", PaneTerminal)
 	if wsDetached == nil || wsDetachedPane == nil {
 		t.Fatal("CreateSharedWorkspace close-ws failed")
@@ -223,12 +216,6 @@ func TestTerminalExitCascadesTabWorkspacePopupAndLastPane(t *testing.T) {
 		exited, _, _ := detachedTab.ExitStatus()
 		return exited
 	}, "expected detached workspace terminal to finish exiting")
-	select {
-	case <-spuriousQuit:
-		t.Fatal("closing a detached workspace must not invoke SetLastPaneExitedHandler while another workspace remains")
-	case <-time.After(100 * time.Millisecond):
-	}
-	mgr.SetLastPaneExitedHandler(nil)
 
 	// 4d. Restarting a terminal tab while its previous session exits with code 0
 	// must NOT close the freshly restarted terminal pane/tab.
@@ -256,39 +243,5 @@ func TestTerminalExitCascadesTabWorkspacePopupAndLastPane(t *testing.T) {
 	}
 	if err := mgr.CloseWorkspaceTab(ws.ID, termRestartTab.ID); err != nil {
 		t.Fatalf("CloseWorkspaceTab restart cleanup failed: %v", err)
-	}
-
-	// 5. Sole remaining terminal pane in sole workspace invokes SetLastPaneExitedHandler on exit 0.
-	cb2 := &captureArgsTermBackend{LocalBackend: workspace.NewLocalBackend()}
-	mgr2 := NewWorkspaceManager(ManagerOptions{
-		Root:    dir,
-		Config:  cfg,
-		Backend: cb2,
-	})
-	defer mgr2.Close()
-
-	// Replace the initial Agent pane with a Terminal-only single pane via split + close agent.
-	onlyTerm, err := mgr2.SplitActive(SplitHorizontal, PaneTerminal)
-	if err != nil || onlyTerm == nil {
-		t.Fatalf("SplitActive terminal failed: %v", err)
-	}
-	cb2.mu.Lock()
-	onlyBackend := cb2.backends[len(cb2.backends)-1]
-	cb2.mu.Unlock()
-	if err := mgr2.ClosePane(mgr2.ActiveWorkspace().FindPaneByKind(PaneAgent).ID); err != nil {
-		t.Fatalf("ClosePane agent failed: %v", err)
-	}
-	exitedCh := make(chan struct{}, 1)
-	mgr2.SetLastPaneExitedHandler(func() {
-		select {
-		case exitedCh <- struct{}{}:
-		default:
-		}
-	})
-	_ = onlyBackend.Close()
-	select {
-	case <-exitedCh:
-	case <-time.After(2 * time.Second):
-		t.Fatal("expected last-pane exit handler to fire when sole terminal exits with code 0")
 	}
 }

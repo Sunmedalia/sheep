@@ -1240,13 +1240,10 @@ func TestGroupSendInputIgnoresPassiveUIAndRecoversAfterCtrlC(t *testing.T) {
 	sess.Paste("previous")
 	sess.Key(uv.Key{Code: uv.KeyEnter})
 	idle()
-	sess.Focus()
-	sess.Mouse(uv.MouseClickEvent{X: 2, Y: 1, Button: uv.MouseLeft})
 	if err := sess.Resize(90, 25); err != nil {
 		t.Fatal(err)
 	}
 	sess.Key(uv.Key{Code: uv.KeyPgUp})
-	sess.Blur()
 	if !sess.LastInteractionAt().After(sess.LastSubmitAt()) {
 		t.Fatal("expected passive UI interaction after idle hook")
 	}

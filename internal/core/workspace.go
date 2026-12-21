@@ -22,7 +22,6 @@ import (
 	"dodo/internal/terminal"
 	"dodo/internal/toolpath"
 	"dodo/internal/workspace"
-	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // DefaultTerminalDrainBytes bounds each coalesced PTY drain slice so bursty
@@ -31,66 +30,22 @@ const DefaultTerminalDrainBytes = 64 * 1024
 
 // TerminalTab represents one live PTY session inside a Terminal pane.
 type TerminalTab struct {
-	ID            int
-	Title         string
-	CustomTitle   bool
-	Dir           string
-	VTMu          sync.Mutex
-	Session       *terminal.Session
-	Exited        bool
-	ExitCode      int
-	ExitErr       error
-	Scroll        int // lines scrolled up into scrollback (0 = live bottom)
-	UnreadAlert   atomic.Bool
-	startingAt    time.Time // protected by VTMu
-	pendingInput  []startupInput
-	pendingBytes  int
-	inputOverflow bool
+	ID          int
+	Title       string
+	CustomTitle bool
+	Dir         string
+	VTMu        sync.Mutex
+	Session     *terminal.Session
+	Exited      bool
+	ExitCode    int
+	ExitErr     error
+	Scroll      int // lines scrolled up into scrollback (0 = live bottom)
+	UnreadAlert atomic.Bool
+	startingAt  time.Time // protected by VTMu
 
 	wsID    int
 	wsTabID int
 	paneID  int
-}
-
-type startupInput struct {
-	key   uv.Key
-	paste string
-}
-
-func (i startupInput) send(s *terminal.Session) {
-	if i.paste != "" {
-		s.Paste(i.paste)
-	} else {
-		s.Key(i.key)
-	}
-}
-
-// StartingAtLocked returns zero unless the shell is starting. Caller holds VTMu.
-func (t *TerminalTab) StartingAtLocked() time.Time { return t.startingAt }
-
-// SendInputLocked preserves ordering across startup. Discard the entire pending
-// batch on overflow so Enter cannot submit a partially buffered command.
-// Caller holds VTMu. A non-empty paste takes precedence over key.
-func (t *TerminalTab) SendInputLocked(key uv.Key, paste string) bool {
-	if t.Exited {
-		return false
-	}
-	in := startupInput{key, paste}
-	if t.Session != nil {
-		in.send(t.Session)
-		return true
-	}
-	if t.startingAt.IsZero() || t.inputOverflow {
-		return false
-	}
-	if len(t.pendingInput) >= 128 || t.pendingBytes+len(paste)+len(key.Text) > 1<<20 {
-		t.pendingInput = nil
-		t.inputOverflow = true
-		return false
-	}
-	t.pendingBytes += len(paste) + len(key.Text)
-	t.pendingInput = append(t.pendingInput, in)
-	return true
 }
 
 // ActiveSession returns a thread-safe snapshot of the tab's terminal session.
@@ -577,43 +532,38 @@ type GlobalStats struct {
 
 // ManagerOptions configures a WorkspaceManager.
 type ManagerOptions struct {
-	Root            string
-	Config          config.Config
-	Backend         workspace.Backend
-	DaemonID        string
-	DaemonSock      string
-	InboxPath       string // optional override for shared inbox JSONL persistence
-	OnChange        func()
-	OnClipboard     func(string)
-	OnTermOutput    func() // optional lightweight terminal repaint hook (does not rewrite daemon metadata)
-	OnTermClipboard func(text string)
-	OnTermNotify    func(title, body string)
-	OnTermProgress  func(p terminal.ProgressInfo)
-	SkipTermPTY     bool // for lightweight unit tests that don't spawn a shell
+	Root         string
+	Config       config.Config
+	Backend      workspace.Backend
+	DaemonID     string
+	DaemonSock   string
+	InboxPath    string // optional override for shared inbox JSONL persistence
+	OnChange     func()
+	OnClipboard  func(string)
+	OnTermOutput func() // optional lightweight terminal repaint hook
+	SkipTermPTY  bool   // for lightweight unit tests that don't spawn a shell
 }
 
 // WorkspaceManager is the single source of truth for all workspaces, panes,
 // agents, terminals, diff reviews, and file previews.
 type WorkspaceManager struct {
-	orch            orchestrationState
-	groups          groupState
-	mu              sync.RWMutex
-	root            string
-	cfg             config.Config
-	backend         workspace.Backend
-	daemonID        string
-	daemonSock      string
-	sessionPath     string
-	snapshotSaveMu  sync.Mutex
-	uiStateFn       func() *WorkbenchUIState
-	onChange        func()
-	onTermOutput    func()
-	onTermClipboard func(string)
-	onTermNotify    func(title, body string)
-	onTermProgress  func(terminal.ProgressInfo)
-	skipTermPTY     bool
+	orch           orchestrationState
+	groups         groupState
+	mu             sync.RWMutex
+	root           string
+	cfg            config.Config
+	backend        workspace.Backend
+	daemonID       string
+	daemonSock     string
+	hookURL        string
+	hookToken      string
+	hookCLIPath    string
+	sessionPath    string
+	snapshotSaveMu sync.Mutex
+	onChange       func()
+	onTermOutput   func()
+	skipTermPTY    bool
 
-	uiAttached    atomic.Bool
 	drainOnce     sync.Once
 	drainStopOnce sync.Once
 	drainStarted  atomic.Bool
@@ -632,7 +582,6 @@ type WorkspaceManager struct {
 	termEventDone     chan struct{}
 
 	workspaces     []*Workspace
-	visibleViews   []TabViewRef
 	switching      map[string]bool // checkout roots with a branch switch running
 	activeWSID     int
 	lastPaneID     int
@@ -645,18 +594,16 @@ type WorkspaceManager struct {
 	inboxPanesMu    sync.Mutex
 	inboxOwnedPanes map[string]bool
 
-	// Tracked lifecycle context for background workspace tasks (e.g. initial
-	// tree index scan) so Close() cancels and waits before closing backend.
+	// Tracked lifecycle context for background workspace tasks
 	bgMu     sync.Mutex
 	bgClosed bool
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
 	bgWG     sync.WaitGroup
 
-	cbMu             sync.RWMutex
-	onClipboard      func(string)
-	onTermDataReady  func(*TerminalTab)
-	onLastPaneExited func()
+	cbMu            sync.RWMutex
+	onClipboard     func(string)
+	onTermDataReady func(*TerminalTab)
 
 	termDrainOnce   sync.Once
 	termDrainCh     chan struct{}
@@ -721,9 +668,6 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		onChange:        opts.OnChange,
 		onClipboard:     opts.OnClipboard,
 		onTermOutput:    opts.OnTermOutput,
-		onTermClipboard: opts.OnTermClipboard,
-		onTermNotify:    opts.OnTermNotify,
-		onTermProgress:  opts.OnTermProgress,
 		skipTermPTY:     opts.SkipTermPTY,
 		drainCh:         make(chan struct{}, 1),
 		drainStop:       make(chan struct{}),
@@ -1162,14 +1106,6 @@ func (m *WorkspaceManager) spawnBG(fn func(context.Context)) {
 	}()
 }
 
-// SetClipboardHandler registers a callback invoked when a child PTY emits an
-// OSC 52 clipboard write. Callbacks must not acquire m.mu or TerminalTab.VTMu.
-func (m *WorkspaceManager) SetClipboardHandler(fn func(string)) {
-	m.cbMu.Lock()
-	m.onClipboard = fn
-	m.cbMu.Unlock()
-}
-
 func (m *WorkspaceManager) emitClipboard(text string) {
 	if text == "" {
 		return
@@ -1180,42 +1116,6 @@ func (m *WorkspaceManager) emitClipboard(text string) {
 	if fn != nil {
 		fn(text)
 	}
-}
-
-// SetLastPaneExitedHandler registers a callback invoked when the sole remaining
-// terminal pane in the workbench exits cleanly, allowing an interactive TUI
-// host to quit instead of leaving an exited shell frame behind. Callbacks must
-// not acquire m.mu or TerminalTab.VTMu.
-func (m *WorkspaceManager) SetLastPaneExitedHandler(fn func()) {
-	m.cbMu.Lock()
-	m.onLastPaneExited = fn
-	m.cbMu.Unlock()
-}
-
-func (m *WorkspaceManager) emitLastPaneExited() bool {
-	if m.closed.Load() {
-		return false
-	}
-	m.cbMu.RLock()
-	fn := m.onLastPaneExited
-	m.cbMu.RUnlock()
-	if fn == nil {
-		return false
-	}
-	fn()
-	return true
-}
-
-// SetTerminalDataReadyHandler installs an external event-loop wake callback
-// (used by tui.App) so coalesced terminal PTY output is drained cooperatively
-// via DrainAllTerminals on the UI loop. Passing nil restores the built-in
-// headless background drainer.
-func (m *WorkspaceManager) SetTerminalDataReadyHandler(fn func()) {
-	if fn == nil {
-		m.SetReadyTabHandler(nil)
-		return
-	}
-	m.SetReadyTabHandler(func(*TerminalTab) { fn() })
 }
 
 // SetReadyTabHandler identifies the producer so the UI need not scan all
@@ -1512,22 +1412,6 @@ func (m *WorkspaceManager) effectiveTerminalColorsLocked() TerminalThemeColors {
 	return themeTerminalColors(m.cfg.Theme)
 }
 
-// SetTerminalDefaultColors updates the effective OSC 10/11/12 default colors
-// reported by all live and future child PTYs.
-func (m *WorkspaceManager) SetTerminalDefaultColors(fg, bg color.Color) {
-	isLight := false
-	if bg != nil {
-		r, g, b, _ := bg.RGBA()
-		isLight = (299*int(r>>8)+587*int(g>>8)+114*int(b>>8))/1000 > 128
-	}
-	m.SetTerminalThemeColors(TerminalThemeColors{
-		FG:           fg,
-		BG:           bg,
-		IsLight:      isLight,
-		IsLightKnown: bg != nil,
-	})
-}
-
 // SetTerminalThemeColors synchronizes the resolved theme's foreground,
 // background, ANSI 0-15 palette, and light/dark flag into all live and future
 // embedded PTYs.
@@ -1562,20 +1446,6 @@ func (m *WorkspaceManager) UpdateConfig(cfg config.Config) {
 // workspace .mcp.json edits even when config.json itself did not change.
 func (m *WorkspaceManager) ReloadConfig(cfg config.Config) {
 	m.updateConfig(cfg, true, nil)
-}
-
-// UpdateConfigWithTerminalColors atomically updates config, agents, and all
-// live/future embedded PTY theme colors in a single pass, preventing double
-// DEC Mode 2031 polarity flips when the TUI has already resolved overrides,
-// auto mode, transparent reference BG, or NO_COLOR.
-func (m *WorkspaceManager) UpdateConfigWithTerminalColors(cfg config.Config, tc TerminalThemeColors) {
-	m.updateConfig(cfg, false, &tc)
-}
-
-// ReloadConfigWithTerminalColors combines ReloadConfig with atomic terminal
-// theme synchronization.
-func (m *WorkspaceManager) ReloadConfigWithTerminalColors(cfg config.Config, tc TerminalThemeColors) {
-	m.updateConfig(cfg, true, &tc)
 }
 
 func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile bool, explicitTC *TerminalThemeColors) {
@@ -1648,19 +1518,6 @@ func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile boo
 		}
 	}
 	m.emitChange()
-}
-
-// UpdateClientToolEnv forwards an attaching daemon client's toolchain
-// environment snapshot (PATH, VIRTUAL_ENV, GOPATH, NVM_DIR, etc.) into the
-// workspace backend's layered toolpath resolver.
-func (m *WorkspaceManager) UpdateClientToolEnv(env map[string]string) bool {
-	if m == nil || m.backend == nil || len(env) == 0 {
-		return false
-	}
-	if r := m.backend.ToolResolver(); r != nil {
-		return r.SetClientEnv(env)
-	}
-	return false
 }
 
 func (m *WorkspaceManager) newEmptyWorkspaceLocked(title, root string, isWT bool, branch, baseRef string) *Workspace {
@@ -1759,10 +1616,46 @@ func (m *WorkspaceManager) paneMuxEnvForLocked(ws *Workspace, tab *WorkspaceTab,
 		}
 		env = append(env, "DODO_DAEMON_SOCK="+m.daemonSock)
 	}
+	if m.hookURL != "" {
+		env = append(env, "DODO_HOOK_URL="+m.hookURL)
+	}
+	if m.hookToken != "" {
+		env = append(env, "DODO_HOOK_TOKEN="+m.hookToken)
+	}
+	if m.hookCLIPath != "" {
+		env = append(env, "DODO_CLI="+m.hookCLIPath)
+	} else if m.hookURL != "" {
+		if exe, err := os.Executable(); err == nil {
+			env = append(env, "DODO_CLI="+exe)
+		}
+	}
 	if m.inbox != nil && m.inbox.Path() != "" {
 		env = append(env, "DODO_INBOX_FILE="+m.inbox.Path())
 	}
 	return env
+}
+
+// SetHookBridge configures loopback HTTP hook bridge env vars injected into
+// managed terminal panes in standalone direct-engine mode.
+func (m *WorkspaceManager) SetHookBridge(hookURL, hookToken, cliPath string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.hookURL = strings.TrimSpace(hookURL)
+	m.hookToken = strings.TrimSpace(hookToken)
+	m.hookCLIPath = strings.TrimSpace(cliPath)
+	m.mu.Unlock()
+}
+
+// HookBridgeURL returns the configured loopback HTTP hook endpoint URL, if any.
+func (m *WorkspaceManager) HookBridgeURL() string {
+	if m == nil {
+		return ""
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.hookURL
 }
 
 func (m *WorkspaceManager) paneMuxEnvLocked(wsID, paneID int) []string {
@@ -2023,11 +1916,6 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 			},
 			OnClipboard: func(text string) {
 				m.emitClipboard(text)
-				if m.onTermClipboard != nil {
-					m.enqueueTermEvent(func() {
-						m.onTermClipboard(text)
-					})
-				}
 			},
 			OnProgress: func(info terminal.ProgressInfo) {
 				m.enqueueTermEvent(func() {
@@ -2038,9 +1926,6 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 						PaneID:      paneID,
 						Detail:      fmt.Sprintf("%d:%d", int(info.State), info.Percent),
 					})
-					if m.onTermProgress != nil {
-						m.onTermProgress(info)
-					}
 					m.emitTermOutput()
 				})
 			},
@@ -2074,9 +1959,6 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 							Title:       title,
 							Body:        n.Body,
 						})
-					}
-					if m.onTermNotify != nil {
-						m.onTermNotify(title, n.Body)
 					}
 					m.emitChange()
 				})
@@ -2154,9 +2036,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 					ExitCode:    &ec,
 				})
 				m.emitChange()
-				if closeLastApp {
-					m.emitLastPaneExited()
-				}
+				_ = closeLastApp
 			},
 		}
 		if spawnOpts.interactive || spawnOpts.startQueue != nil {
@@ -2194,11 +2074,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 					tab.Exited, tab.ExitErr = true, err
 				} else {
 					tab.Session = sess
-					for _, in := range tab.pendingInput {
-						in.send(sess)
-					}
 				}
-				tab.pendingInput = nil
 				tab.VTMu.Unlock()
 				close(sessionReady)
 				if sess != nil && sess.HasPendingOutput() {
@@ -3122,11 +2998,8 @@ func (m *WorkspaceManager) CloseActiveTerminalTab(paneID int) error {
 		return fmt.Errorf("terminal pane not found")
 	}
 	tab := p.ActiveTerminal()
-	lastPane, err := m.closeTerminalTabCascadeLocked(ws, p, tab)
+	_, err := m.closeTerminalTabCascadeLocked(ws, p, tab)
 	m.mu.Unlock()
-	if lastPane && m.emitLastPaneExited() {
-		return nil
-	}
 	if err == nil {
 		m.emitChange()
 	}

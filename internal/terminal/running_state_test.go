@@ -59,26 +59,8 @@ func TestAutonomousOutputIgnoresInteractionRedrawsAndTracksSubmit(t *testing.T) 
 		t.Fatal("expected pure control sequences not to trigger autonomous output")
 	}
 
-	// Clicking / focusing / blurring / resizing / typing in an idle agent prompt
+	// Resizing / typing in an idle agent prompt
 	// causes immediate TUI redraws that must be suppressed.
-	s.Focus()
-	s.Feed([]byte("╭─ Antigravity prompt focused ─╮ " + strings.Repeat("x", 150)))
-	if !s.LastAutonomousOutputAt().IsZero() {
-		t.Fatal("expected focus redraw not to trigger autonomous output")
-	}
-
-	s.Mouse(uv.MouseClickEvent{X: 10, Y: 5, Button: uv.MouseLeft})
-	s.Feed([]byte("clicked prompt redraw " + strings.Repeat("y", 150)))
-	if !s.LastAutonomousOutputAt().IsZero() {
-		t.Fatal("expected mouse click redraw not to trigger autonomous output")
-	}
-
-	s.Blur()
-	s.Feed([]byte("unfocused border redraw " + strings.Repeat("z", 150)))
-	if !s.LastAutonomousOutputAt().IsZero() {
-		t.Fatal("expected blur redraw not to trigger autonomous output")
-	}
-
 	_ = s.Resize(90, 28)
 	s.Feed([]byte("SIGWINCH layout redraw " + strings.Repeat("r", 150)))
 	if !s.LastAutonomousOutputAt().IsZero() {
@@ -127,12 +109,11 @@ func TestAutonomousOutputIgnoresInteractionRedrawsAndTracksSubmit(t *testing.T) 
 		t.Fatal("expected Ctrl+C interrupt redraw not to re-trigger autonomous output")
 	}
 
-	// Blur without FocusReporting must NOT cancel a recent Enter submit.
+	// CJK output after Enter still marks autonomous output.
 	s.FocusReporting = false
 	s.Key(uv.Key{Code: uv.KeyEnter})
-	s.Blur()
 	s.Feed([]byte("中国回因图四"))
 	if s.LastAutonomousOutputAt().IsZero() {
-		t.Fatal("expected CJK output after Enter + non-reporting Blur to mark autonomous output")
+		t.Fatal("expected CJK output after Enter to mark autonomous output")
 	}
 }

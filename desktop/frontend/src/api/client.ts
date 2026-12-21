@@ -30,16 +30,33 @@ function apiCreds(): RequestCredentials {
   return getDesktopConfig().isDesktop ? 'omit' : 'same-origin'
 }
 
+async function parseJSONResponse(res: Response, fallbackMsg: string): Promise<Record<string, unknown>> {
+  const text = await res.text()
+  let data: Record<string, unknown> | null = null
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>
+    } catch {
+      data = null
+    }
+  }
+  if (!data) {
+    throw new RPCError(text.trim() || res.statusText || fallbackMsg, res.status)
+  }
+  if (!res.ok || !data.ok) {
+    const errMsg = typeof data.error === 'string' && data.error ? data.error : fallbackMsg
+    const code = typeof data.code === 'string' ? data.code : undefined
+    throw new RPCError(errMsg, res.status, code)
+  }
+  return data
+}
+
 export async function fetchHealth(): Promise<HealthResponse> {
   const res = await fetch(apiURL('/api/v1/health'), {
     credentials: apiCreds(),
     headers: apiHeaders(),
   })
-  const data = await res.json()
-  if (!res.ok || !data.ok) {
-    throw new RPCError(data.error || 'Health check failed', res.status, data.code)
-  }
-  return data as HealthResponse
+  return (await parseJSONResponse(res, 'Health check failed')) as unknown as HealthResponse
 }
 
 export async function fetchProjects(): Promise<ProjectSummary[]> {
@@ -47,11 +64,8 @@ export async function fetchProjects(): Promise<ProjectSummary[]> {
     credentials: apiCreds(),
     headers: apiHeaders(),
   })
-  const data = await res.json()
-  if (!res.ok || !data.ok) {
-    throw new RPCError(data.error || 'Failed to load projects', res.status, data.code)
-  }
-  return (data.projects || []) as ProjectSummary[]
+  const data = await parseJSONResponse(res, 'Failed to load projects')
+  return ((data.projects as ProjectSummary[] | undefined) || [])
 }
 
 export async function openProject(path: string): Promise<ProjectSummary> {
@@ -61,10 +75,7 @@ export async function openProject(path: string): Promise<ProjectSummary> {
     headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ path }),
   })
-  const data = await res.json()
-  if (!res.ok || !data.ok) {
-    throw new RPCError(data.error || 'Failed to open project', res.status, data.code)
-  }
+  const data = await parseJSONResponse(res, 'Failed to open project')
   return data.project as ProjectSummary
 }
 
@@ -79,9 +90,6 @@ export async function callRPC<T = unknown>(
     headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ action, payload: payload ?? null }),
   })
-  const data = await res.json()
-  if (!res.ok || !data.ok) {
-    throw new RPCError(data.error || `RPC ${action} failed`, res.status, data.code)
-  }
+  const data = await parseJSONResponse(res, `RPC ${action} failed`)
   return data.result as T
 }

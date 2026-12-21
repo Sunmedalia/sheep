@@ -22,12 +22,32 @@ import type {
   GUIGitResponse,
   GUIPaneInfo,
 } from '../../api/types'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { ResizableSplit } from '../shared/ResizableSplit'
 import { WordDiffLine } from '../shared/SyntaxLine'
 
 type SubTab = 'diff' | 'branches' | 'history'
 type ViewMode = 'unified' | 'split'
+
+function normalizeDiffSnapshot(res: GUIDiffSnapshotResponse): GUIDiffSnapshotResponse {
+  const files = res.files || []
+  return {
+    ...res,
+    issues: res.issues || [],
+    files: files.map((f) => ({
+      ...f,
+      hunks: (f.hunks || []).map((h) => ({
+        ...h,
+        rows: (h.rows || []).map((r) => ({
+          ...r,
+          oldSpans: r.oldSpans || [],
+          newSpans: r.newSpans || [],
+        })),
+      })),
+    })),
+  }
+}
 
 export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const {
@@ -41,7 +61,18 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     requestConfirm,
     toast,
     refreshSnapshot,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(useShallow((s) => ({
+    activeProjectId: s.activeProjectId,
+    diffRevision: s.diffRevision,
+    diffTargetPath: s.diffTargetPath,
+    clearDiffTargetPath: s.clearDiffTargetPath,
+    insertCitation: s.insertCitation,
+    openFileInPane: s.openFileInPane,
+    openContextMenu: s.openContextMenu,
+    requestConfirm: s.requestConfirm,
+    toast: s.toast,
+    refreshSnapshot: s.refreshSnapshot,
+  })))
 
   const [subTab, setSubTab] = useState<SubTab>('diff')
   const [viewMode, setViewMode] = useState<ViewMode>('unified')
@@ -61,22 +92,7 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
           workspaceId: pane.workspaceId,
           refresh,
         })
-        const files = res.files || []
-        const normalized: GUIDiffSnapshotResponse = {
-          ...res,
-          issues: res.issues || [],
-          files: files.map((f) => ({
-            ...f,
-            hunks: (f.hunks || []).map((h) => ({
-              ...h,
-              rows: (h.rows || []).map((r) => ({
-                ...r,
-                oldSpans: r.oldSpans || [],
-                newSpans: r.newSpans || [],
-              })),
-            })),
-          })),
-        }
+        const normalized = normalizeDiffSnapshot(res)
         setDiff(normalized)
         setSelectedPath((prev) =>
           normalized.files.some((f) => f.absPath === prev) ? prev : normalized.files[0]?.absPath || '',
@@ -147,9 +163,9 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         expectedRev: opts?.expectedRev,
         hunkIdx: opts?.hunkIdx,
       })
-      const files = res.files || []
-      setDiff({ ...res, issues: res.issues || [], files })
-      setSelectedPath((prev) => (files.some((f) => f.absPath === prev) ? prev : files[0]?.absPath || ''))
+      const normalized = normalizeDiffSnapshot(res)
+      setDiff(normalized)
+      setSelectedPath((prev) => (normalized.files.some((f) => f.absPath === prev) ? prev : normalized.files[0]?.absPath || ''))
       void refreshSnapshot()
     } catch (err) {
       toast(err instanceof Error ? err.message : `Diff ${op} failed`, 'danger')

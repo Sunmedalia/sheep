@@ -43,11 +43,9 @@ func createExecutableTool(t *testing.T, dir, name string) string {
 func TestWorkspaceManagerWiresToolsExtraPathsClientEnvAndScrollback(t *testing.T) {
 	extraDir := t.TempDir()
 	overrideDir := t.TempDir()
-	clientDir := t.TempDir()
 
 	extraBin := createExecutableTool(t, extraDir, "dodo-extra-tool")
 	overrideBin := createExecutableTool(t, overrideDir, "dodo-custom-git")
-	clientBin := createExecutableTool(t, clientDir, "dodo-client-tool")
 
 	cfg := config.Default()
 	cfg.ExtraPaths = []string{extraDir}
@@ -83,18 +81,7 @@ func TestWorkspaceManagerWiresToolsExtraPathsClientEnvAndScrollback(t *testing.T
 		t.Fatalf("Tools override resolve failed: res=%+v err=%v", resGit, err)
 	}
 
-	// 3. UpdateClientToolEnv forwards daemon client PATH into the resolver.
-	if !mgr.UpdateClientToolEnv(map[string]string{"PATH": clientDir}) {
-		t.Fatal("expected UpdateClientToolEnv to report change")
-	}
-	resClient, err := resolver.Resolve(toolpath.ResolveRequest{
-		Primary: toolpath.Candidate{Command: "dodo-client-tool"},
-	})
-	if err != nil || filepath.Clean(resClient.Path) != filepath.Clean(clientBin) {
-		t.Fatalf("ClientToolEnv resolve failed: res=%+v err=%v", resClient, err)
-	}
-
-	// 4. UpdateConfig applies live TerminalScrollback via Session.SetScrollbackSize
+	// 3. UpdateConfig applies live TerminalScrollback via Session.SetScrollbackSize
 	// and updates resolver ExtraPaths/Tools.
 	tp := mgr.FocusKind(PaneTerminal)
 	tab := tp.ActiveTerminal()
@@ -171,9 +158,9 @@ func TestWorkspaceManagerTerminalOnDataReadyDrainAndOnClipboard(t *testing.T) {
 	})
 	defer mgr.Close()
 
-	// Exercise external UI-loop drain handoff (OnDataReady -> signal -> DrainAllTerminals).
+	// Exercise external drain handoff (OnDataReady -> signal -> DrainAllTerminals).
 	readyCh := make(chan struct{}, 8)
-	mgr.SetTerminalDataReadyHandler(func() {
+	mgr.SetReadyTabHandler(func(*TerminalTab) {
 		select {
 		case readyCh <- struct{}{}:
 		default:
@@ -477,7 +464,7 @@ func TestMuxCaptureBoundedDrainAndPostUnlockNotifications(t *testing.T) {
 		},
 	})
 	defer mgr.Close()
-	mgr.SetTerminalDataReadyHandler(func() {
+	mgr.SetReadyTabHandler(func(*TerminalTab) {
 		readyCalls.Add(1)
 	})
 
@@ -678,7 +665,7 @@ func TestSetTerminalDataReadyHandlerNilKicksHeadlessDrainer(t *testing.T) {
 	defer mgr.Close()
 
 	// Install a no-op external handler so buffered bytes are NOT drained automatically.
-	mgr.SetTerminalDataReadyHandler(func() {})
+	mgr.SetReadyTabHandler(func(*TerminalTab) {})
 
 	tp := mgr.FocusKind(PaneTerminal)
 	tab := tp.ActiveTerminal()
@@ -711,7 +698,7 @@ func TestSetTerminalDataReadyHandlerNilKicksHeadlessDrainer(t *testing.T) {
 	}
 
 	// Detach UI handler -> must immediately kick headless drainer for already-pending output.
-	mgr.SetTerminalDataReadyHandler(nil)
+	mgr.SetReadyTabHandler(nil)
 
 	deadline = time.After(2 * time.Second)
 	for {

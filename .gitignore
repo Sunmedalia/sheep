@@ -2,7 +2,8 @@
 /dodo.exe
 /sheep
 /sheep.exe
-/cmd/dodo/rsrc_windows_*.syso
+/sheep-engine
+/sheep-engine.exe
 /desktop/frontend/node_modules/
 /desktop/frontend/dist/
 /build/

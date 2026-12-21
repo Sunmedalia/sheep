@@ -1,36 +1,32 @@
-.PHONY: build build-desktop run-desktop build-windows test check run bench clean
+.PHONY: build-engine build-frontend build-desktop run-desktop test check clean
 
+VERSION ?= $(shell tr -d '[:space:]' < VERSION 2>/dev/null || echo 0.1.13)
 BUILD_ID ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
-LDFLAGS ?= -s -w -X main.buildID=$(BUILD_ID)
+LDFLAGS ?= -s -w -X main.version=$(VERSION) -X main.buildID=$(BUILD_ID)
+
+build-engine:
+	go build -trimpath -ldflags "$(LDFLAGS)" -o sheep-engine ./cmd/sheep-engine
+
+build-frontend:
+	cd desktop/frontend && pnpm build
 
 build-desktop:
 	cd desktop/frontend && pnpm build
-	bash desktop/scripts/bundle_macos.sh
+	bash desktop/scripts/bundle_macos.sh --skip-frontend
 
 run-desktop:
 	open build/bin/Sheep.app
 
-build:
-	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo ./cmd/dodo
-
-build-windows:
-	@ver=$$(awk -F'"' '/^[[:space:]]*version[[:space:]]*=[[:space:]]*"/ {print $$2; exit}' cmd/dodo/main.go); \
-	go run ./cmd/winres --version "$$ver" --arch amd64 --out cmd/dodo/rsrc_windows_amd64.syso; \
-	trap 'rm -f cmd/dodo/rsrc_windows_amd64.syso' EXIT; \
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dodo.exe ./cmd/dodo
-
-run:
-	go run ./cmd/dodo .
-
 test:
-	go test ./...
+	go test -count=1 ./...
+	cd desktop/frontend && pnpm test
 
 check:
-	go test -race ./...
+	go test -race -count=1 ./...
 	go vet ./...
-
-bench:
-	go test ./internal/agent/harness ./internal/agent/tools ./internal/review ./internal/search -run '^$$' -bench . -benchmem -count=3
+	cd desktop/frontend && pnpm typecheck && pnpm test && pnpm build
+	cd desktop && go vet ./...
 
 clean:
-	rm -f dodo dodo.exe cmd/dodo/rsrc_windows_*.syso coverage.out
+	rm -f sheep-engine sheep-engine.exe coverage.out
+	rm -rf build/ desktop/frontend/dist/

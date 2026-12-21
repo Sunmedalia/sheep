@@ -167,29 +167,13 @@ func TestWorkspaceManagerCompanionAndMuxRPC(t *testing.T) {
 		t.Fatalf("unexpected split response: %s (%v)", string(raw), err)
 	}
 
-	raw, err = mgr.HandleControlRPC(context.Background(), daemon.ActionMuxList, nil)
+	raw, err = mgr.HandleControlRPC(context.Background(), daemon.ActionGUISnapshot, nil)
 	if err != nil {
-		t.Fatalf("mux.list: %v", err)
+		t.Fatalf("gui.snapshot: %v", err)
 	}
-	var listRes daemon.MuxListResponse
-	// agent + hidden files + terminal
-	if err := json.Unmarshal(raw, &listRes); err != nil || listRes.TotalPanes != 3 {
-		t.Fatalf("unexpected list response: %+v (%v)", listRes, err)
-	}
-
-	resizePayload, _ := json.Marshal(daemon.MuxResizeRequest{Dir: "left", Step: 0.1})
-	if _, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxResize, resizePayload); err != nil {
-		t.Fatalf("mux.resize: %v", err)
-	}
-
-	execPayload, _ := json.Marshal(daemon.MuxExecRequest{Command: "echo hello-dodo"})
-	raw, err = mgr.HandleControlRPC(context.Background(), daemon.ActionMuxExec, execPayload)
-	if err != nil {
-		t.Fatalf("mux.exec: %v", err)
-	}
-	var execRes daemon.MuxExecResponse
-	if err := json.Unmarshal(raw, &execRes); err != nil || execRes.ExitCode != 0 || !strings.Contains(execRes.Output, "hello-dodo") {
-		t.Fatalf("unexpected mux.exec response: %+v (%v)", execRes, err)
+	var snapRes daemon.GUISnapshotResponse
+	if err := json.Unmarshal(raw, &snapRes); err != nil || len(snapRes.Workspaces) == 0 || len(snapRes.Workspaces[0].Tabs[0].Panes) != 3 {
+		t.Fatalf("unexpected gui.snapshot response: %+v (%v)", snapRes, err)
 	}
 }
 

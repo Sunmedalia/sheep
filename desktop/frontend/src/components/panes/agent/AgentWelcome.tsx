@@ -1,6 +1,7 @@
 import React from 'react'
 import { Bot, Bug, Columns2, FileDiff, FolderSearch, GitBranch, Terminal } from 'lucide-react'
 import type { GUILaunchTool } from '../../../api/types'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../../stores/workbenchStore'
 
 interface AgentWelcomeProps {
@@ -43,7 +44,10 @@ export const AgentWelcome: React.FC<AgentWelcomeProps> = ({
   onLaunchTool,
   onLaunchTerminal,
 }) => {
-  const { splitPane, openContextMenu } = useWorkbenchStore()
+  const { splitPane, openContextMenu } = useWorkbenchStore(useShallow((s) => ({
+    splitPane: s.splitPane,
+    openContextMenu: s.openContextMenu,
+  })))
 
   return (
     <div className="my-auto max-w-2xl w-full mx-auto flex flex-col items-center gap-6 py-8 px-2">

@@ -24,7 +24,7 @@ func TestBuildAndWriteJSONSchema(t *testing.T) {
 	if !ok {
 		t.Fatal("missing properties")
 	}
-	for _, key := range []string{"$schema", "theme", "activityIcons", "mouseCapture", "terminalScrollback", "shell", "shellArgs", "tools", "extraPaths", "agents", "nativeAgent", "secretBackend"} {
+	for _, key := range []string{"$schema", "theme", "terminalScrollback", "shell", "shellArgs", "tools", "extraPaths", "agents", "nativeAgent", "secretBackend"} {
 		if _, exists := props[key]; !exists {
 			t.Fatalf("schema missing top-level property %q", key)
 		}

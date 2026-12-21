@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  check:
-    name: Check (${{ matrix.os }})
+  go-check:
+    name: Go Check (${{ matrix.os }})
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -35,15 +35,11 @@ jobs:
       - name: Check Go formatting
         shell: bash
         run: |
-          files=$(gofmt -l cmd internal)
+          files=$(gofmt -l cmd internal desktop)
           if [ -n "$files" ]; then
             echo "$files"
             exit 1
           fi
-      - name: Test Windows installer
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: ./scripts/test_install.ps1
       - run: go mod verify
       - name: Install ripgrep for workspace search tests
         shell: bash
@@ -58,7 +54,7 @@ jobs:
               sudo apt-get install -y ripgrep
             fi
           fi
-      - name: Test root module
+      - name: Test engine module
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
@@ -67,19 +63,61 @@ jobs:
             go test -race -count=1 ./...
           fi
       - run: go vet ./...
-      - name: Cross-compile and vet Windows amd64 target
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./cmd/dodo
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
-      - name: Build binary
+      - name: Build sheep-engine
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            go build -trimpath -ldflags "-s -w" -o dodo.exe ./cmd/dodo
-            ./dodo.exe --version
+            go build -trimpath -ldflags "-s -w" -o sheep-engine.exe ./cmd/sheep-engine
+            ./sheep-engine.exe --version
           else
-            make build
-            ./dodo --version
+            make build-engine
+            ./sheep-engine --version
           fi
+
+  frontend-check:
+    name: Frontend Check
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+
+  desktop-check:
+    name: Desktop Bundle Check (macOS)
+    timeout-minutes: 25
+    needs: [go-check, frontend-check]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/frontend/pnpm-lock.yaml
+      - name: Build frontend dist
+        working-directory: desktop/frontend
+        run: pnpm install --frozen-lockfile && pnpm build
+      - name: Vet desktop shell
+        working-directory: desktop
+        run: go vet ./...
+      - name: Bundle macOS app
+        run: bash desktop/scripts/bundle_macos.sh --skip-frontend
+      - name: Verify embedded engine version
+        run: ./build/bin/Sheep.app/Contents/Resources/sheep-engine --version

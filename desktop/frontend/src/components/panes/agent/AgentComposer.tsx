@@ -253,7 +253,13 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
                 >
                   Pasted {ps.lines} lines
                 </button>
-                <button type="button" onClick={() => setPastes((prev) => prev.filter((x) => x.id !== ps.id))}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPastes((prev) => prev.filter((x) => x.id !== ps.id))
+                    setEditingPaste((prev) => (prev === ps.id ? null : prev))
+                  }}
+                >
                   <X size={11} />
                 </button>
               </div>
@@ -381,7 +387,7 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
                     setSlashCursor((c) => Math.max(0, c - 1))
                     return
                   }
-                  if (e.key === 'Tab') {
+                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
                     e.preventDefault()
                     const picked = slashMatches[slashCursor] || slashMatches[0]
                     if (picked) setPrompt(`${picked.name} `)

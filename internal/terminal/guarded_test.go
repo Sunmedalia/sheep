@@ -66,8 +66,6 @@ func TestGuardedInputIgnoresPassiveActivityAfterIdle(t *testing.T) {
 	s.Paste("previous")
 	s.Key(uv.Key{Code: uv.KeyEnter})
 	s.ResetAutonomousOutput()
-	s.Focus()
-	s.Mouse(uv.MouseClickEvent{X: 2, Y: 1, Button: uv.MouseLeft})
 	s.Key(uv.Key{Code: uv.KeyPgUp})
 	s.Key(uv.Key{Code: uv.KeyPgDown})
 	s.Key(uv.Key{Code: uv.KeyEscape})
@@ -81,7 +79,6 @@ func TestGuardedInputIgnoresPassiveActivityAfterIdle(t *testing.T) {
 		t.Fatal("passive activity marked prompt pending")
 	}
 	if err := s.SubmitGuarded("hello", func() bool {
-		s.Blur()
 		s.Key(uv.Key{Code: uv.KeyPgUp})
 		s.Key(uv.Key{Code: uv.KeyPgDown})
 		return true

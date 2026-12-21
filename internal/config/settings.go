@@ -319,26 +319,11 @@ func writeFileAtomicLocked(target string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-func SaveActivityIcons(path, mode string) error {
-	if !ValidActivityIconMode(mode) {
-		return fmt.Errorf("activityIcons must be auto, nerd, unicode, or ascii")
-	}
-	return saveSettings(path, map[string]any{"activityIcons": mode})
-}
-
 func SaveTerminalScrollback(path string, lines int) error {
 	if lines < 500 || lines > 100000 {
 		return fmt.Errorf("terminalScrollback must be between 500 and 100000")
 	}
 	return saveSettings(path, map[string]any{"terminalScrollback": lines})
-}
-
-func SaveMouseCapture(path string, enabled bool) error {
-	return saveSettings(path, map[string]any{"mouseCapture": enabled})
-}
-
-func SaveSidebarShowPanes(path string, enabled bool) error {
-	return saveSettings(path, map[string]any{"sidebarShowPanes": enabled})
 }
 
 func SaveDesktopNotifications(path, mode string) error {
@@ -646,63 +631,6 @@ func UpdateAgentReviewConfig(configPath string, mutate func(r *AgentReviewConfig
 			return err
 		}
 		settings["agentReview"] = enc
-		return nil
-	})
-}
-
-func SaveKeybindings(path string, bindings map[string]string) error {
-	if bindings == nil {
-		bindings = map[string]string{}
-	}
-	cleaned := make(map[string]string, len(bindings))
-	for k, v := range bindings {
-		k = strings.TrimSpace(k)
-		if k == "" {
-			continue
-		}
-		cleaned[k] = strings.TrimSpace(v)
-	}
-	return saveSettings(path, map[string]any{"keybindings": cleaned})
-}
-
-// UpdateKeybindingsConfig reads only the global on-disk "keybindings" map,
-// applies mutate, cleans, and persists without leaking project overrides.
-func UpdateKeybindingsConfig(configPath string, mutate func(bindings map[string]string) error) error {
-	return updateSettingsMode(configPath, false, func(settings map[string]json.RawMessage) error {
-		cur := map[string]string{}
-		for existing, raw := range settings {
-			if strings.EqualFold(existing, "keybindings") {
-				if err := json.Unmarshal(raw, &cur); err != nil {
-					return fmt.Errorf("parse keybindings config: %w", err)
-				}
-				if existing != "keybindings" {
-					delete(settings, existing)
-				}
-			}
-		}
-		if cur == nil {
-			cur = map[string]string{}
-		}
-		if err := mutate(cur); err != nil {
-			return err
-		}
-		cleaned := make(map[string]string, len(cur))
-		for k, v := range cur {
-			k = strings.TrimSpace(k)
-			if k == "" {
-				continue
-			}
-			cleaned[k] = strings.TrimSpace(v)
-		}
-		if len(cleaned) == 0 {
-			delete(settings, "keybindings")
-			return nil
-		}
-		enc, err := json.Marshal(cleaned)
-		if err != nil {
-			return err
-		}
-		settings["keybindings"] = enc
 		return nil
 	})
 }

@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import { getDesktopConfig } from '../../api/desktop'
 import {
   ChevronDown,
   Columns2,
@@ -123,7 +125,46 @@ export const TopBar: React.FC = () => {
     isDesktop,
     desktopPlatform,
     toast,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(
+    useShallow((s) => ({
+      projects: s.projects,
+      activeProjectId: s.activeProjectId,
+      snapshot: s.snapshot,
+      themes: s.themes,
+      activeTheme: s.activeTheme,
+      density: s.density,
+      sidebarPanelOpen: s.sidebarPanelOpen,
+      zenMode: s.zenMode,
+      toggleSidebar: s.toggleSidebar,
+      selectProject: s.selectProject,
+      openProjectPath: s.openProjectPath,
+      switchWorkspace: s.switchWorkspace,
+      newTab: s.newTab,
+      closeTab: s.closeTab,
+      closeOtherTabs: s.closeOtherTabs,
+      splitPane: s.splitPane,
+      applyLayoutPreset: s.applyLayoutPreset,
+      setTheme: s.setTheme,
+      setPreviewTheme: s.setPreviewTheme,
+      setDensity: s.setDensity,
+      toggleZenMode: s.toggleZenMode,
+      setPermissionDrawerOpen: s.setPermissionDrawerOpen,
+      setCommandPaletteOpen: s.setCommandPaletteOpen,
+      togglePaneKind: s.togglePaneKind,
+      toggleSyncInput: s.toggleSyncInput,
+      balanceLayout: s.balanceLayout,
+      saveSession: s.saveSession,
+      restoreSession: s.restoreSession,
+      renameTab: s.renameTab,
+      openProjectFolderDialog: s.openProjectFolderDialog,
+      openContextMenu: s.openContextMenu,
+      glassMaterial: s.glassMaterial,
+      setGlassMaterial: s.setGlassMaterial,
+      isDesktop: s.isDesktop,
+      desktopPlatform: s.desktopPlatform,
+      toast: s.toast,
+    })),
+  )
 
   const [openMenu, setOpenMenu] = useState<null | 'projects' | 'layout' | 'theme'>(null)
   const [newProjPath, setNewProjPath] = useState('')
@@ -132,6 +173,7 @@ export const TopBar: React.FC = () => {
   const menuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    if (!openMenu) return
     const onDocClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setOpenMenu(null)
@@ -140,7 +182,7 @@ export const TopBar: React.FC = () => {
     }
     document.addEventListener('mousedown', onDocClick)
     return () => document.removeEventListener('mousedown', onDocClick)
-  }, [setPreviewTheme])
+  }, [openMenu, setPreviewTheme])
 
   const activeWS = snapshot?.workspaces.find((w) => w.active) || snapshot?.workspaces[0]
   const activeProj = projects.find((p) => p.id === activeProjectId)
@@ -597,10 +639,12 @@ export const TopBar: React.FC = () => {
                   <div className="grid grid-cols-3 gap-0.5 p-0.5 rounded-[7px]" style={{ background: 'var(--raised)' }}>
                     {(
                       [
-                        { id: 'liquid-glass', label: 'Glass' },
-                        { id: 'frosted', label: 'Frost' },
-                        { id: 'solid', label: 'Solid' },
-                      ] as const
+                        ...(isDesktop && !getDesktopConfig().supportsLiquidGlass
+                          ? []
+                          : [{ id: 'liquid-glass' as const, label: 'Glass' }]),
+                        { id: 'frosted' as const, label: 'Frost' },
+                        { id: 'solid' as const, label: 'Solid' },
+                      ]
                     ).map((m) => (
                       <button
                         key={m.id}

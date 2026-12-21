@@ -1,9 +1,7 @@
 {
-  "activityIcons": "auto",
-  "mouseCapture": true,
   "terminalScrollback": 10000,
   "theme": {
-    "name": "dodo"
+    "gui": "mist-navy"
   },
   "extraPaths": [],
   "tools": {},
@@ -45,7 +43,7 @@
       "members": [
         { "agent": "codex", "alias": "codex", "role": "Reviewer (regressions)", "hidden": true },
         { "agent": "claude", "alias": "claude", "role": "Reviewer (tests)", "hidden": true },
-        { "agent": "dodo", "alias": "dodo", "role": "Summarizer", "hidden": true }
+        { "agent": "sheep", "alias": "sheep", "role": "Summarizer", "hidden": true }
       ]
     }
   },

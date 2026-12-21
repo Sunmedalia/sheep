@@ -132,9 +132,6 @@ func BuildJSONSchema() map[string]any {
 		"type":        "object",
 		"properties": map[string]any{
 			"$schema":                    map[string]any{"type": "string", "description": "JSON Schema URI or local file path for editor validation and completion"},
-			"activityIcons":              propFromMeta("activityIcons", nil),
-			"mouseCapture":               propFromMeta("mouseCapture", nil),
-			"sidebarShowPanes":           propFromMeta("sidebarShowPanes", nil),
 			"desktopNotifications":       propFromMeta("desktopNotifications", nil),
 			"trustedFolders":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Global-only list of trusted workspace directories (ignored in project config)"},
 			"shell":                      propFromMeta("shell", nil),
@@ -143,12 +140,9 @@ func BuildJSONSchema() map[string]any {
 			"terminalScrollback":         propFromMeta("terminalScrollback", nil),
 			"terminalNotificationsInbox": map[string]any{"type": "boolean", "default": true, "description": "Record terminal OSC 9/99/777 notifications in the shared inbox"},
 			"sessionRestore":             map[string]any{"type": "string", "enum": []string{"auto", "prompt", "off"}, "default": "prompt", "description": "Workbench session resurrection policy on daemon startup"},
-			"windowSizePolicy":           map[string]any{"type": "string", "enum": []string{"smallest", "latest"}, "default": "smallest", "description": "Viewport sizing policy when multiple clients attach"},
-			"multiClientMode":            map[string]any{"type": "string", "enum": []string{"mirror", "independent"}, "default": "mirror", "description": "Multi-client view synchronization mode"},
 			"extraPaths":                 propFromMeta("extraPaths", map[string]any{"items": map[string]any{"type": "string"}}),
 			"tools":                      propFromMeta("tools", map[string]any{"additionalProperties": map[string]any{"type": "string"}}),
 			"secretBackend":              propFromMeta("secretBackend", nil),
-			"keybindings":                map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
 			"worktree": map[string]any{
 				"type":        "object",
 				"description": "Git worktree lifecycle automation (trusted project configs only)",

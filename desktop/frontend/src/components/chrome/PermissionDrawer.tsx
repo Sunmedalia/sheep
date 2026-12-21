@@ -1,5 +1,6 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { ArrowUpRight, ChevronDown, ChevronRight, ShieldAlert, X } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 
 export const PermissionDrawer: React.FC = () => {
@@ -10,8 +11,26 @@ export const PermissionDrawer: React.FC = () => {
     approvePermission,
     switchWorkspace,
     sendPTYInput,
-  } = useWorkbenchStore()
+  } = useWorkbenchStore(
+    useShallow((s) => ({
+      permissionDrawerOpen: s.permissionDrawerOpen,
+      setPermissionDrawerOpen: s.setPermissionDrawerOpen,
+      snapshot: s.snapshot,
+      approvePermission: s.approvePermission,
+      switchWorkspace: s.switchWorkspace,
+      sendPTYInput: s.sendPTYInput,
+    })),
+  )
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+
+  useEffect(() => {
+    if (!permissionDrawerOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPermissionDrawerOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [permissionDrawerOpen, setPermissionDrawerOpen])
 
   if (!permissionDrawerOpen) return null
   const perms = snapshot?.permissions || []

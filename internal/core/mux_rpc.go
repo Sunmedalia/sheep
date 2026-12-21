@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"dodo/internal/daemon"
@@ -22,55 +21,6 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 		res, err := m.Orchestrate(ctx, req)
 		if err != nil {
 			return nil, invalidControl(err.Error())
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxList:
-		var req daemon.MuxListRequest
-		_ = decodeOptionalJSON(payload, &req)
-		return marshalControl(m.muxList(req))
-
-	case daemon.ActionMuxCapture:
-		var req daemon.MuxCaptureRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxCapture(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxSend:
-		var req daemon.MuxSendRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxSend(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxWait:
-		var req daemon.MuxWaitRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxWait(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxExec:
-		var req daemon.MuxExecRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxExec(ctx, req)
-		if err != nil {
-			return nil, err
 		}
 		return marshalControl(res)
 
@@ -113,17 +63,6 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 			return nil, invalidControl(err.Error())
 		}
 		res, err := m.muxZoom(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxResize:
-		var req daemon.MuxResizeRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxResize(req)
 		if err != nil {
 			return nil, err
 		}
@@ -206,28 +145,6 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 		}
 		return marshalControl(res)
 
-	case daemon.ActionMuxListTabs:
-		var req daemon.MuxListTabsRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxListTabs(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxSwitchTab:
-		var req daemon.MuxSwitchTabRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxSwitchTab(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
 	case daemon.ActionMuxRenameTab:
 		var req daemon.MuxRenameRequest
 		if err := decodeOptionalJSON(payload, &req); err != nil {
@@ -278,28 +195,6 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 			return nil, invalidControl(err.Error())
 		}
 		res, err := m.muxRespawnPane(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxSwapPane:
-		var req daemon.MuxSwapPaneRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxSwapPane(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxPermissions:
-		var req daemon.MuxPermissionsRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxPermissions(req)
 		if err != nil {
 			return nil, err
 		}
@@ -371,28 +266,6 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 		}
 		return marshalControl(res)
 
-	case daemon.ActionMuxDumpLayout:
-		var req daemon.MuxTargetRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxDumpLayout(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxApplyLayout:
-		var req daemon.MuxApplyLayoutRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxApplyLayout(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
 	case daemon.ActionMuxSaveSession:
 		var req daemon.MuxSessionSnapshotRequest
 		if err := decodeOptionalJSON(payload, &req); err != nil {
@@ -432,17 +305,6 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 			return nil, invalidControl(err.Error())
 		}
 		res, err := m.muxBreakPane(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxJoinPane:
-		var req daemon.MuxJoinPaneRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxJoinPane(req)
 		if err != nil {
 			return nil, err
 		}
@@ -492,45 +354,12 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 		}
 		return marshalControl(res)
 
-	case daemon.ActionMuxPrompt:
-		var req daemon.MuxPromptRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxPrompt(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxPorts:
-		var req daemon.MuxPortsRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxPorts(req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
 	case daemon.ActionMuxPS:
 		var req daemon.MuxPSRequest
 		if err := decodeOptionalJSON(payload, &req); err != nil {
 			return nil, invalidControl(err.Error())
 		}
 		res, err := m.muxPS(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		return marshalControl(res)
-
-	case daemon.ActionMuxBatch:
-		var req daemon.MuxBatchRequest
-		if err := decodeOptionalJSON(payload, &req); err != nil {
-			return nil, invalidControl(err.Error())
-		}
-		res, err := m.muxBatch(ctx, req)
 		if err != nil {
 			return nil, err
 		}
@@ -865,62 +694,4 @@ func notFoundControl(msg string) error {
 
 func busyControl(msg string) error {
 	return &daemon.ControlError{Code: daemon.CodeControlBusy, Message: msg}
-}
-
-// --- Batch RPC ---
-
-func (m *WorkspaceManager) muxBatch(ctx context.Context, req daemon.MuxBatchRequest) (daemon.MuxBatchResponse, error) {
-	if len(req.Items) == 0 {
-		return daemon.MuxBatchResponse{OK: true, Results: []daemon.MuxBatchResult{}}, nil
-	}
-	resp := daemon.MuxBatchResponse{
-		OK:      true,
-		Results: make([]daemon.MuxBatchResult, 0, len(req.Items)),
-	}
-	for i, item := range req.Items {
-		if ctx.Err() != nil {
-			return resp, ctx.Err()
-		}
-		if item.Action == daemon.ActionMuxBatch {
-			resp.OK = false
-			resp.Results = append(resp.Results, daemon.MuxBatchResult{
-				Index:  i,
-				Action: item.Action,
-				OK:     false,
-				Code:   daemon.CodeControlInvalid,
-				Error:  "nested mux.batch is not allowed",
-			})
-			if req.StopOnError {
-				break
-			}
-			continue
-		}
-		raw, err := m.HandleControlRPC(ctx, item.Action, item.Payload)
-		if err != nil {
-			resp.OK = false
-			code := ""
-			var ce *daemon.ControlError
-			if errors.As(err, &ce) {
-				code = ce.Code
-			}
-			resp.Results = append(resp.Results, daemon.MuxBatchResult{
-				Index:  i,
-				Action: item.Action,
-				OK:     false,
-				Code:   code,
-				Error:  err.Error(),
-			})
-			if req.StopOnError {
-				break
-			}
-			continue
-		}
-		resp.Results = append(resp.Results, daemon.MuxBatchResult{
-			Index:  i,
-			Action: item.Action,
-			OK:     true,
-			Result: raw,
-		})
-	}
-	return resp, nil
 }

@@ -112,21 +112,21 @@ func TestMuxHookUpdatesTelemetryStatsPermissionsAndEvents(t *testing.T) {
 		t.Fatalf("expected JumpToPendingPermission to focus terminal pane %d, got pane=%+v perm=%+v", termPane.ID, jp, perm)
 	}
 
-	// Verify pane list reflects external agent status.
-	listRaw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxList, nil)
+	// Verify GUI snapshot reflects external agent status.
+	snapRaw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionGUISnapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var listRes daemon.MuxListResponse
-	if err := json.Unmarshal(listRaw, &listRes); err != nil {
+	var snapRes daemon.GUISnapshotResponse
+	if err := json.Unmarshal(snapRaw, &snapRes); err != nil {
 		t.Fatal(err)
 	}
 	foundTerm := false
-	for _, p := range listRes.Workspaces[0].Panes {
-		if p.PaneID == termPane.ID {
+	for _, p := range snapRes.Workspaces[0].Tabs[0].Panes {
+		if p.ID == termPane.ID {
 			foundTerm = true
-			if p.ExternalAgent != "claude" || p.ExternalAgentState != "permission" || p.PendingPermissions != 1 {
-				t.Fatalf("unexpected external agent fields in mux.list: %+v", p)
+			if p.ExternalAgent != "claude" || p.ExternalAgentState != "permission" {
+				t.Fatalf("unexpected external agent fields in gui.snapshot: %+v", p)
 			}
 		}
 	}
