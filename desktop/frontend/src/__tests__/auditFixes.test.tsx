@@ -145,7 +145,7 @@ describe('Audit Fixes Regressions', () => {
     })
   })
 
-  it('GroupPane selector persists switch via gui.group.set_pane and exposes + Pin when decisions empty', async () => {
+  it('GroupPane selector persists switch via gui.group.set_pane and exposes Decisions tab when empty', async () => {
     mockCallRPC.mockImplementation(async (_proj, action, payload) => {
       if (action === 'mux.group') {
         const op = (payload as { op?: string })?.op
@@ -161,9 +161,13 @@ describe('Audit Fixes Regressions', () => {
         pane={{ id: 4, ref: 'w1:t1:p4', uid: 'pn_grp', workspaceId: 1, tabId: 1, kind: 'group', title: 'Group', groupId: 'g1', active: true }}
       />,
     )
-    expect(await screen.findByText('+ Pin')).toBeInTheDocument()
-    const select = screen.getByDisplayValue('#alpha')
-    fireEvent.change(select, { target: { value: 'g2' } })
+    const pinsTab = await screen.findByRole('button', { name: /pins 0/i })
+    fireEvent.click(pinsTab)
+    expect(screen.getByPlaceholderText(/pin an authoritative human decision/i)).toBeInTheDocument()
+
+    // Switch group via PopoverSelect
+    fireEvent.click(screen.getByRole('button', { name: 'Switch group' }))
+    fireEvent.click(await screen.findByRole('option', { name: /#beta/i }))
     await waitFor(() => {
       expect(mockCallRPC).toHaveBeenCalledWith('local', 'gui.group.set_pane', { target: 'pn_grp', groupId: 'g2' })
     })
