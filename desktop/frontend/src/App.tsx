@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { CommandPalette } from './components/chrome/CommandPalette'
+import { FileViewerWindow } from './components/chrome/FileViewerWindow'
 import { FloatingTerminal } from './components/chrome/FloatingTerminal'
 import { NewGroupModal } from './components/chrome/NewGroupModal'
 import { NewWorkspaceModal } from './components/chrome/NewWorkspaceModal'
@@ -24,6 +25,7 @@ import { StatusBar } from './components/chrome/StatusBar'
 import { TasksDrawer } from './components/chrome/TasksDrawer'
 import { TopBar } from './components/chrome/TopBar'
 import { BspCanvas } from './components/layout/BspCanvas'
+import { PaneDragOverlay } from './components/layout/PaneDragOverlay'
 import { ConfirmDialog } from './components/shared/ConfirmDialog'
 import { ContextMenu } from './components/shared/ContextMenu'
 import { EmptyState } from './components/shared/EmptyState'
@@ -130,6 +132,7 @@ const WorkbenchApp: React.FC = () => {
     closeTopmostOverlay,
     toggleFloatingTerminal,
     togglePaneKind,
+    toggleSidebarMode,
     focusOrOpenPaneKind,
     splitPane,
     zoomPane,
@@ -159,6 +162,7 @@ const WorkbenchApp: React.FC = () => {
       closeTopmostOverlay: s.closeTopmostOverlay,
       toggleFloatingTerminal: s.toggleFloatingTerminal,
       togglePaneKind: s.togglePaneKind,
+      toggleSidebarMode: s.toggleSidebarMode,
       focusOrOpenPaneKind: s.focusOrOpenPaneKind,
       splitPane: s.splitPane,
       zoomPane: s.zoomPane,
@@ -262,7 +266,7 @@ const WorkbenchApp: React.FC = () => {
         if (e.code === 'KeyV') { e.preventDefault(); void splitPane('horizontal', 'terminal'); return }
         if (e.code === 'KeyS') { e.preventDefault(); void splitPane('vertical', 'agent'); return }
         if (e.code === 'KeyD') { e.preventDefault(); void togglePaneKind('diff'); return }
-        if (e.code === 'KeyF') { e.preventDefault(); void togglePaneKind('files'); return }
+        if (e.code === 'KeyF') { e.preventDefault(); toggleSidebarMode('files'); return }
         if (e.code === 'KeyG') { e.preventDefault(); void togglePaneKind('group'); return }
         if (e.code === 'KeyI') { e.preventDefault(); void togglePaneKind('inbox'); return }
         if (e.code === 'KeyT') { e.preventDefault(); setTasksDrawerOpen(!useWorkbenchStore.getState().tasksDrawerOpen); return }
@@ -296,6 +300,7 @@ const WorkbenchApp: React.FC = () => {
     closeTopmostOverlay,
     toggleFloatingTerminal,
     togglePaneKind,
+    toggleSidebarMode,
     focusOrOpenPaneKind,
     splitPane,
     zoomPane,
@@ -365,6 +370,8 @@ const WorkbenchApp: React.FC = () => {
       <PermissionDrawer />
       <TasksDrawer />
       <FloatingTerminal />
+      <FileViewerWindow />
+      <PaneDragOverlay />
       <CommandPalette />
       <QuickOpenModal />
       <ScriptsModal />

@@ -13,13 +13,10 @@ import {
   Copy,
   Eraser,
   Lock,
-  Pencil,
-  Plus,
   RotateCw,
   Rows2,
   Search,
   ShieldAlert,
-  Trash2,
   Unlock,
   X,
 } from 'lucide-react'
@@ -29,9 +26,8 @@ import { connectPTYStream, type PTYStreamHandle } from '../../api/pty'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { themeToXterm } from '../../theme/applyTheme'
-import { isIMEComposing } from '../../utils/ime'
 
-export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> = ({ pane, embedded }) => {
+export const TerminalPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const {
     activeProjectId,
     activeTheme,
@@ -39,7 +35,6 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
     glassMaterial,
     terminalScrollback,
     passthroughLock,
-    ptyTabOp,
     sendPTYInput,
     splitPane,
     respawnPane,
@@ -54,7 +49,6 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
     glassMaterial: s.glassMaterial,
     terminalScrollback: s.terminalScrollback,
     passthroughLock: s.passthroughLock,
-    ptyTabOp: s.ptyTabOp,
     sendPTYInput: s.sendPTYInput,
     splitPane: s.splitPane,
     respawnPane: s.respawnPane,
@@ -74,8 +68,6 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
   const [searchQuery, setSearchQuery] = useState('')
   const [exitedCode, setExitedCode] = useState<number | null>(null)
   const [wsStatus, setWsStatus] = useState<'connecting' | 'open' | 'closed'>('connecting')
-  const [renamingTabId, setRenamingTabId] = useState<number | null>(null)
-  const [tabTitleDraft, setTabTitleDraft] = useState('')
 
   const effectiveTheme = previewTheme || activeTheme
   const activeTabID = pane.activeTermTabId || pane.terminalTabs?.[0]?.id || 0
@@ -228,141 +220,8 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
     }
   }, [terminalScrollback])
 
-  const tabs = pane.terminalTabs || []
-
   return (
     <div className="flex flex-col w-full h-full min-w-0 min-h-0 relative" style={{ background: 'transparent' }}>
-      {/* Sub-tab bar (shown when multiple terminal tabs or for quick + tab) */}
-      {!embedded && tabs.length > 0 && (
-        <div
-          className="h-7 px-1.5 flex items-center gap-1 shrink-0 overflow-x-auto select-none"
-          style={{ background: 'var(--surface)', borderBottom: '1px solid var(--border)' }}
-        >
-          {tabs.map((tt) => (
-            <div
-              key={tt.id}
-              onClick={() => void ptyTabOp('switch', pane.uid, { termTabId: tt.id })}
-              onAuxClick={(e) => {
-                if (e.button === 1 && tabs.length > 1) {
-                  e.preventDefault()
-                  void ptyTabOp('close', pane.uid, { termTabId: tt.id })
-                }
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault()
-                e.stopPropagation()
-                openContextMenu(e.clientX, e.clientY, [
-                  { type: 'header', label: tt.title },
-                  {
-                    id: 'tt-rename',
-                    label: 'Rename Shell Tab',
-                    icon: <Pencil size={13} />,
-                    onSelect: () => {
-                      setTabTitleDraft(tt.title)
-                      setRenamingTabId(tt.id)
-                    },
-                  },
-                  { id: 'tt-new', label: 'New Shell Tab', icon: <Plus size={13} />, onSelect: () => void ptyTabOp('new', pane.uid) },
-                  { type: 'separator' },
-                  {
-                    id: 'tt-close',
-                    label: 'Close Tab',
-                    icon: <Trash2 size={13} />,
-                    danger: true,
-                    disabled: tabs.length <= 1,
-                    onSelect: () => void ptyTabOp('close', pane.uid, { termTabId: tt.id }),
-                  },
-                ])
-              }}
-              className="group h-5 px-2 rounded flex items-center gap-1.5 text-[11px] cursor-pointer shrink-0"
-              style={{
-                background: tt.id === activeTabID ? 'var(--raised)' : 'transparent',
-                color: tt.id === activeTabID ? 'var(--fg)' : 'var(--muted)',
-              }}
-            >
-              <span
-                className="w-1.5 h-1.5 rounded-full"
-                style={{ background: tt.exited ? 'var(--danger)' : tt.active ? 'var(--success)' : 'var(--disabled)' }}
-              />
-              {renamingTabId === tt.id ? (
-                <input
-                  autoFocus
-                  value={tabTitleDraft}
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={(e) => setTabTitleDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (isIMEComposing(e)) return
-                    if (e.key === 'Enter') {
-                      void ptyTabOp('rename', pane.uid, { termTabId: tt.id, title: tabTitleDraft })
-                      setRenamingTabId(null)
-                    } else if (e.key === 'Escape') {
-                      e.stopPropagation()
-                      setRenamingTabId(null)
-                    }
-                  }}
-                  onBlur={() => {
-                    if (tabTitleDraft.trim() && tabTitleDraft !== tt.title) {
-                      void ptyTabOp('rename', pane.uid, { termTabId: tt.id, title: tabTitleDraft })
-                    }
-                    setRenamingTabId(null)
-                  }}
-                  className="h-4 w-20 px-1 rounded text-[10.5px] font-mono-code outline-none"
-                  style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--accent)' }}
-                />
-              ) : (
-                <span
-                  onDoubleClick={(e) => {
-                    e.stopPropagation()
-                    setTabTitleDraft(tt.title)
-                    setRenamingTabId(tt.id)
-                  }}
-                  title="Double-click to rename shell tab"
-                  className="truncate max-w-[120px] font-mono-code"
-                >
-                  {tt.title}
-                </span>
-              )}
-              {tabs.length > 1 && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    void ptyTabOp('close', pane.uid, { termTabId: tt.id })
-                  }}
-                  className="opacity-0 group-hover:opacity-100 hover:text-[var(--danger)]"
-                >
-                  <X size={10} />
-                </button>
-              )}
-            </div>
-          ))}
-          <button
-            type="button"
-            onClick={() => void ptyTabOp('new', pane.uid)}
-            title="New Terminal Tab"
-            className="h-5 w-5 flex items-center justify-center rounded hover:bg-[var(--raised)]"
-            style={{ color: 'var(--muted)' }}
-          >
-            <Plus size={12} />
-          </button>
-          <div className="ml-auto flex items-center gap-1.5 pr-1 text-[10px]" style={{ color: 'var(--muted)' }}>
-            <button
-              type="button"
-              onClick={() => setSearchOpen((v) => !v)}
-              title="Find (Ctrl+F)"
-              className="h-5 w-5 flex items-center justify-center rounded hover:bg-[var(--raised)]"
-            >
-              <Search size={11} />
-            </button>
-            <span
-              className="w-1.5 h-1.5 rounded-full"
-              title={`Stream ${wsStatus}`}
-              style={{ background: wsStatus === 'open' ? 'var(--success)' : wsStatus === 'connecting' ? 'var(--warning)' : 'var(--danger)' }}
-            />
-          </div>
-        </div>
-      )}
-
       {/* Floating frosted glass search pill (never shifts terminal rows) */}
       {searchOpen && (
         <div
@@ -500,7 +359,6 @@ export const TerminalPane: React.FC<{ pane: GUIPaneInfo; embedded?: boolean }> =
             { id: 'trm-clear', label: 'Clear Terminal', icon: <Eraser size={13} />, onSelect: () => term?.clear() },
             { id: 'trm-find', label: 'Find in Terminal', icon: <Search size={13} />, shortcut: '⌘F', onSelect: () => setSearchOpen(true) },
             { type: 'separator' },
-            { id: 'trm-newtab', label: 'New Shell Tab', icon: <Plus size={13} />, onSelect: () => void ptyTabOp('new', pane.uid) },
             { id: 'trm-sr', label: 'Split Right', icon: <Columns2 size={13} />, onSelect: () => void splitPane('horizontal', 'terminal', { target: pane.uid }) },
             { id: 'trm-sd', label: 'Split Down', icon: <Rows2 size={13} />, onSelect: () => void splitPane('vertical', 'terminal', { target: pane.uid }) },
             {

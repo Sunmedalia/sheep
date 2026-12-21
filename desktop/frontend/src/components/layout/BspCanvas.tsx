@@ -6,12 +6,11 @@ import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { EmptyState } from '../shared/EmptyState'
 import { AgentPane } from '../panes/AgentPane'
 import { DiffPane } from '../panes/DiffPane'
-import { FilesPane } from '../panes/FilesPane'
 import { GroupPane } from '../panes/GroupPane'
 import { InboxPane } from '../panes/InboxPane'
 import { SettingsPane } from '../panes/SettingsPane'
 import { TerminalPane } from '../panes/TerminalPane'
-import { PaneFrame, type DockZone } from './PaneFrame'
+import { PaneFrame } from './PaneFrame'
 
 interface BspCanvasProps {
   workspaceId: number
@@ -19,17 +18,16 @@ interface BspCanvasProps {
 }
 
 export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
-  const { focusPane, setLayoutRatio, dockPane, splitPane, newTab, killPane } = useWorkbenchStore(
+  const { focusPane, setLayoutRatio, splitPane, newTab, killPane, toggleSidebarMode } = useWorkbenchStore(
     useShallow((s) => ({
       focusPane: s.focusPane,
       setLayoutRatio: s.setLayoutRatio,
-      dockPane: s.dockPane,
       splitPane: s.splitPane,
       newTab: s.newTab,
       killPane: s.killPane,
+      toggleSidebarMode: s.toggleSidebarMode,
     })),
   )
-  const [draggingUID, setDraggingUID] = useState<string | null>(null)
   const [ratioOverrides, setRatioOverrides] = useState<Record<string, number>>({})
 
   useEffect(() => {
@@ -51,7 +49,28 @@ export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
       case 'diff':
         return <DiffPane key={pane.uid} pane={pane} />
       case 'files':
-        return <FilesPane key={pane.uid} pane={pane} />
+        return (
+          <div className="w-full h-full flex items-center justify-center" style={{ background: 'var(--bg)' }}>
+            <EmptyState
+              compact
+              icon={<Layers size={20} />}
+              title="Files view moved"
+              description="Click any file in the left Files sidebar to open it in a floating preview window."
+              actions={[
+                {
+                  label: 'Open Files Sidebar',
+                  onClick: () => toggleSidebarMode('files'),
+                },
+                {
+                  label: 'Close Pane',
+                  variant: 'secondary',
+                  icon: <Trash2 size={13} />,
+                  onClick: () => void killPane(pane.uid),
+                },
+              ]}
+            />
+          </div>
+        )
       case 'group':
         return <GroupPane key={pane.uid} pane={pane} />
       case 'inbox':
@@ -80,6 +99,11 @@ export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
     }
   }
 
+  const visiblePaneCount = useMemo(
+    () => tab.panes.filter((p) => !p.hidden).length,
+    [tab.panes],
+  )
+
   const renderLeaf = (paneID: number, isZoomed: boolean) => {
     const pane = panesByID.get(paneID)
     if (!pane) return null
@@ -89,17 +113,9 @@ export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
         pane={pane}
         focused={pane.id === tab.activePaneId}
         zoomed={isZoomed}
+        isSinglePane={visiblePaneCount <= 1 && !isZoomed}
         onFocus={() => {
           if (pane.id !== tab.activePaneId) void focusPane(pane.uid)
-        }}
-        onDragStartPane={(uid) => setDraggingUID(uid)}
-        onDragEndPane={() => setDraggingUID(null)}
-        isDragTarget={draggingUID !== null && draggingUID !== pane.uid}
-        onDockDrop={(zone: DockZone) => {
-          if (!draggingUID || draggingUID === pane.uid) return
-          const src = draggingUID
-          setDraggingUID(null)
-          void dockPane(workspaceId, tab.id, src, pane.uid, zone)
         }}
       >
         {renderPaneContent(pane)}
@@ -109,7 +125,7 @@ export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
 
   if (tab.zoomedPaneId && panesByID.has(tab.zoomedPaneId)) {
     return (
-      <div className="dodo-canvas w-full h-full min-w-0 min-h-0 p-2.5">
+      <div className="dodo-canvas w-full h-full min-w-0 min-h-0 p-1">
         {renderLeaf(tab.zoomedPaneId, true)}
       </div>
     )
@@ -141,7 +157,7 @@ export const BspCanvas: React.FC<BspCanvasProps> = ({ workspaceId, tab }) => {
   }
 
   return (
-    <div className="dodo-canvas w-full h-full min-w-0 min-h-0 p-2.5">
+    <div className={`dodo-canvas w-full h-full min-w-0 min-h-0 ${visiblePaneCount <= 1 ? 'p-1' : 'p-1.5'}`}>
       <SplitNode
         node={tab.layout}
         path={[]}

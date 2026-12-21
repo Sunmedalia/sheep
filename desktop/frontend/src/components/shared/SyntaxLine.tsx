@@ -34,14 +34,14 @@ export function sliceUTF8(text: string, map: number[], startByte: number, endByt
 }
 
 const TOKEN_COLOR: Record<string, string> = {
-  comment: 'var(--ansi-8)',
-  keyword: 'var(--ansi-5)',
-  string: 'var(--ansi-2)',
-  number: 'var(--ansi-3)',
-  function: 'var(--ansi-4)',
-  type: 'var(--ansi-6)',
-  decorator: 'var(--ansi-11)',
-  operator: 'var(--ansi-1)',
+  comment: 'var(--ansi-8, var(--muted))',
+  keyword: 'var(--ansi-5, var(--accent))',
+  string: 'var(--ansi-2, var(--success))',
+  number: 'var(--ansi-3, var(--warning))',
+  function: 'var(--ansi-4, var(--info))',
+  type: 'var(--ansi-6, var(--info))',
+  decorator: 'var(--ansi-11, var(--warning))',
+  operator: 'var(--ansi-1, var(--danger))',
 }
 
 export const SyntaxLine: React.FC<{

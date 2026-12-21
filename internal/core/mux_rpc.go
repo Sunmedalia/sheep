@@ -412,6 +412,28 @@ func (m *WorkspaceManager) HandleControlRPC(ctx context.Context, action string, 
 		}
 		return marshalControl(res)
 
+	case daemon.ActionGUITabMove:
+		var req daemon.GUITabMoveRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.guiTabMove(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
+	case daemon.ActionGUILayoutMovePaneToTab:
+		var req daemon.GUILayoutMovePaneToTabRequest
+		if err := decodeOptionalJSON(payload, &req); err != nil {
+			return nil, invalidControl(err.Error())
+		}
+		res, err := m.guiLayoutMovePaneToTab(req)
+		if err != nil {
+			return nil, err
+		}
+		return marshalControl(res)
+
 	case daemon.ActionGUIPTYInput:
 		var req daemon.GUIPTYInputRequest
 		if err := decodeOptionalJSON(payload, &req); err != nil {

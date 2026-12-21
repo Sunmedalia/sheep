@@ -50,7 +50,7 @@ export const AgentWelcome: React.FC<AgentWelcomeProps> = ({
   })))
 
   return (
-    <div className="my-auto max-w-2xl w-full mx-auto flex flex-col items-center gap-6 py-8 px-2">
+    <div className="my-auto max-w-3xl w-full mx-auto flex flex-col items-center gap-6 py-8 px-2">
       <div className="flex flex-col items-center text-center gap-2">
         <div
           className="relative p-1.5 rounded-[18px]"

@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { AtSign, ImagePlus, ListPlus, Send, Square, Upload, X } from 'lucide-react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { AtSign, ImagePlus, ListPlus, Send, Slash, Square, Upload, X } from 'lucide-react'
 import { callRPC } from '../../../api/client'
 import type {
   GUIAvailableModel,
@@ -7,9 +7,11 @@ import type {
   GUIImageAttachment,
   GUISlashCommandDTO,
 } from '../../../api/types'
+import { fuzzyMatch, highlightMatches } from '../../../utils/fuzzyMatch'
 import { isIMEComposing } from '../../../utils/ime'
 import { FileTypeIcon } from '../../shared/FileTypeIcon'
 import { PopoverSelect, type PopoverOption } from '../../shared/PopoverSelect'
+import { ContextRing } from './ContextRing'
 
 export interface LongPaste {
   id: string
@@ -49,12 +51,6 @@ interface AgentComposerProps {
   speedTps?: number
   stateLabel: string
   textareaRef: React.RefObject<HTMLTextAreaElement | null>
-}
-
-function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
-  return String(n)
 }
 
 export const AgentComposer: React.FC<AgentComposerProps> = ({
@@ -107,13 +103,26 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
     el.style.height = `${Math.max(44, Math.min(180, el.scrollHeight))}px`
   }, [prompt, textareaRef])
 
-  // Slash command autocomplete (exact trigger: leading /token)
+  // Slash command autocomplete (exact trigger: leading /token) with fuzzy ranking
   const slashToken = /^\/([^\s\n]*)$/.exec(prompt)
-  const slashMatches = slashToken
-    ? slashCommands
-        .filter((c) => c.name.toLowerCase().includes(slashToken[1].toLowerCase()))
-        .slice(0, 12)
-    : []
+  const slashMatches = useMemo(() => {
+    if (!slashToken) return []
+    const q = slashToken[1]
+    if (!q) {
+      return slashCommands.slice(0, 16).map((cmd) => ({ cmd, matches: [] as number[] }))
+    }
+    return slashCommands
+      .map((cmd) => {
+        const nameRes = fuzzyMatch(q, cmd.name.slice(1)) || fuzzyMatch(q, cmd.name)
+        const descRes = cmd.description ? fuzzyMatch(q, cmd.description) : null
+        const best = Math.max(nameRes?.score ?? -1, (descRes?.score ?? -1) * 0.5)
+        if (best < 0) return null
+        return { cmd, matches: nameRes?.matches ?? [], score: best }
+      })
+      .filter((x): x is { cmd: GUISlashCommandDTO; matches: number[]; score: number } => x !== null)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 16)
+  }, [slashToken?.[1], slashCommands])
 
   useEffect(() => {
     const el = slashItemRefs.current[slashCursor]
@@ -243,7 +252,7 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
 
   return (
     <div className="mx-3 mb-2.5 pt-1 shrink-0" style={{ background: 'transparent' }}>
-      <div className="max-w-[820px] w-full mx-auto">
+      <div className="max-w-[960px] w-full mx-auto">
         {queued.length > 0 && (
           <div
             className="mb-1.5 px-2.5 py-1.5 rounded-[8px] text-[11px] flex items-center gap-2"
@@ -330,32 +339,47 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
           {slashMatches.length > 0 && (
             <div
               data-testid="slash-autocomplete"
-              className="dodo-context-menu absolute bottom-full left-0 right-0 mb-1.5 max-h-52 overflow-y-auto p-1 z-30"
+              className="dodo-context-menu absolute bottom-full left-0 right-0 mb-1.5 max-h-60 overflow-y-auto p-1.5 z-30"
             >
-              {slashMatches.map((cmd, idx) => (
-                <button
-                  key={cmd.name}
-                  ref={(el) => {
-                    slashItemRefs.current[idx] = el
-                  }}
-                  type="button"
-                  onMouseEnter={() => setSlashCursor(idx)}
-                  onClick={() => {
-                    setPrompt(`${cmd.name} `)
-                    setSlashCursor(0)
-                    textareaRef.current?.focus()
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded-[6px] text-left flex items-center justify-between gap-2 text-[11.5px]"
-                  style={{ background: idx === slashCursor ? 'var(--selection)' : 'transparent' }}
-                >
-                  <span className="font-mono-code font-semibold" style={{ color: 'var(--accent)' }}>
-                    {cmd.name}
-                  </span>
-                  <span className="text-[10.5px] truncate" style={{ color: 'var(--muted)' }}>
-                    {cmd.description}
-                  </span>
-                </button>
-              ))}
+              <div className="px-2.5 pb-1 text-[9.5px] uppercase tracking-wider font-semibold flex items-center justify-between" style={{ color: 'var(--muted)' }}>
+                <span>Slash Commands</span>
+                <span className="font-mono-code opacity-75">↑↓ · Tab/↵</span>
+              </div>
+              {slashMatches.map(({ cmd, matches }, idx) => {
+                const nameBody = cmd.name.startsWith('/') ? cmd.name.slice(1) : cmd.name
+                return (
+                  <button
+                    key={cmd.name}
+                    ref={(el) => {
+                      slashItemRefs.current[idx] = el
+                    }}
+                    type="button"
+                    onMouseEnter={() => setSlashCursor(idx)}
+                    onClick={() => {
+                      setPrompt(`${cmd.name} `)
+                      setSlashCursor(0)
+                      textareaRef.current?.focus()
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-[6px] text-left flex items-center justify-between gap-2 text-[11.5px] cursor-pointer"
+                    style={{ background: idx === slashCursor ? 'var(--selection)' : 'transparent' }}
+                  >
+                    <span className="font-mono-code font-semibold shrink-0" style={{ color: 'var(--accent)' }}>
+                      /{highlightMatches(nameBody, matches).map((p, i) =>
+                        p.hit ? (
+                          <span key={i} style={{ textDecoration: 'underline', textUnderlineOffset: 2 }}>
+                            {p.text}
+                          </span>
+                        ) : (
+                          <span key={i}>{p.text}</span>
+                        ),
+                      )}
+                    </span>
+                    <span className="text-[10.5px] truncate" style={{ color: 'var(--muted)' }}>
+                      {cmd.description}
+                    </span>
+                  </button>
+                )
+              })}
             </div>
           )}
 
@@ -426,8 +450,17 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
                     return
                   }
                   if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                    const picked = slashMatches[slashCursor]?.cmd || slashMatches[0]?.cmd
+                    if (
+                      e.key === 'Enter' &&
+                      picked &&
+                      picked.name.toLowerCase() === prompt.trim().toLowerCase()
+                    ) {
+                      e.preventDefault()
+                      onSubmit(false)
+                      return
+                    }
                     e.preventDefault()
-                    const picked = slashMatches[slashCursor] || slashMatches[0]
                     if (picked) setPrompt(`${picked.name} `)
                     return
                   }
@@ -516,6 +549,19 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
                 />
                 <button
                   type="button"
+                  title="Slash commands (/)"
+                  aria-label="Slash commands"
+                  onClick={() => {
+                    setPrompt((prev) => (prev.startsWith('/') ? prev : '/'))
+                    textareaRef.current?.focus()
+                  }}
+                  className="h-6 w-6 flex items-center justify-center rounded-full hover:bg-[var(--raised)] cursor-pointer"
+                  style={{ color: 'var(--muted)' }}
+                >
+                  <Slash size={12} />
+                </button>
+                <button
+                  type="button"
                   title="Mention file (@)"
                   onClick={() => {
                     setPrompt((prev) => (prev && !prev.endsWith(' ') ? `${prev} @` : `${prev}@`))
@@ -546,6 +592,22 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                {speedTps && speedTps > 0 ? (
+                  <span className="hidden sm:inline text-[10.5px] font-mono-code tabular-nums mr-0.5" style={{ color: 'var(--muted)' }}>
+                    {speedTps.toFixed(0)} t/s
+                  </span>
+                ) : null}
+                <ContextRing
+                  ctxPct={ctxPct}
+                  ctxUsed={ctxUsed}
+                  ctxWindow={ctxWindow}
+                  cachePct={cachePct}
+                  costUsd={costUsd}
+                  hasPricing={hasPricing}
+                  speedTps={speedTps}
+                  stateLabel={stateLabel}
+                  onCompact={onCompact}
+                />
                 {turnActive && (
                   <>
                     <button
@@ -582,41 +644,6 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
               </div>
             </div>
           </div>
-        </div>
-
-        {/* Context Telemetry Footer */}
-        <div className="mt-1.5 px-1 flex items-center justify-between gap-2 text-[10.5px] font-mono-code tabular-nums" style={{ color: 'var(--muted)' }}>
-          <div className="flex items-center gap-2.5 flex-wrap">
-            {ctxWindow > 0 && (
-              <span className="inline-flex items-center gap-1.5">
-                <span>CTX</span>
-                <span className="w-16 h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--raised)' }}>
-                  <span
-                    className="block h-full rounded-full transition-all"
-                    style={{
-                      width: `${ctxPct}%`,
-                      background: ctxPct > 85 ? 'var(--danger)' : ctxPct > 65 ? 'var(--warning)' : 'var(--accent)',
-                    }}
-                  />
-                </span>
-                <span>{ctxPct}% {fmtTokens(ctxUsed)}/{fmtTokens(ctxWindow)}</span>
-                {ctxPct >= 75 && (
-                  <button
-                    type="button"
-                    onClick={onCompact}
-                    className="px-1.5 py-0.2 rounded-full font-sans text-[9.5px] font-semibold"
-                    style={{ background: 'color-mix(in srgb, var(--warning) 20%, transparent)', color: 'var(--warning)' }}
-                  >
-                    Compact
-                  </button>
-                )}
-              </span>
-            )}
-            {cachePct > 0 && <span style={{ color: 'var(--info)' }}>CACHE {cachePct}%</span>}
-            {hasPricing && costUsd && costUsd > 0 ? <span>${costUsd.toFixed(4)}</span> : null}
-            {speedTps && speedTps > 0 ? <span>{speedTps.toFixed(0)} t/s</span> : null}
-          </div>
-          <span className="opacity-75">{stateLabel}</span>
         </div>
       </div>
     </div>

@@ -222,10 +222,10 @@ export const StatusBar: React.FC = () => {
         <button
           type="button"
           onClick={() => void focusOrOpenPaneKind('config')}
-          title="Open Settings & Theme Gallery"
-          className="hidden sm:inline opacity-80 hover:opacity-100 hover:underline"
+          title={`Theme: ${activeTheme.label} · Density: ${density} · Material: ${glassMaterial === 'liquid-glass' ? 'Glass' : glassMaterial === 'frosted' ? 'Frosted' : 'Solid'} (click to customize)`}
+          className="hidden sm:inline opacity-75 hover:opacity-100 hover:underline"
         >
-          {activeTheme.label} · {density} · {glassMaterial === 'liquid-glass' ? 'Glass' : glassMaterial === 'frosted' ? 'Frosted' : 'Solid'}
+          {activeTheme.label}
         </button>
       </div>
     </footer>

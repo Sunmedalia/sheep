@@ -371,8 +371,8 @@ export const InboxPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     >
       {/* Toolbar */}
       <div
-        className="px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0"
-        style={{ background: 'var(--raised)', borderBottom: '1px solid var(--border)' }}
+        className="min-h-8 px-2.5 py-1 flex flex-wrap items-center justify-between gap-2 shrink-0"
+        style={{ background: 'transparent', borderBottom: '1px solid var(--glass-border)' }}
       >
         <div className="flex items-center gap-1.5 flex-wrap">
           <div className="dodo-segmented" role="tablist" aria-label="Inbox filter">

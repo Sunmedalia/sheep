@@ -840,6 +840,91 @@ func (m *WorkspaceManager) guiLayoutDock(req daemon.GUILayoutDockRequest) (daemo
 	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, TabID: tabID}, nil
 }
 
+func (m *WorkspaceManager) guiTabMove(req daemon.GUITabMoveRequest) (daemon.MuxOKResponse, error) {
+	wsID := req.WorkspaceID
+	if wsID <= 0 {
+		m.mu.RLock()
+		if ws := m.activeWorkspaceLocked(); ws != nil {
+			wsID = ws.ID
+		}
+		m.mu.RUnlock()
+	}
+	if wsID <= 0 || req.TabID <= 0 {
+		return daemon.MuxOKResponse{}, invalidControl("workspaceId and tabId are required")
+	}
+	if !m.MoveWorkspaceTab(wsID, req.TabID, req.NewIndex) {
+		return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, TabID: req.TabID}, nil
+	}
+	m.publishEvent(daemon.MuxEvent{Type: "tab.moved", WorkspaceID: wsID, TabID: req.TabID})
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, TabID: req.TabID}, nil
+}
+
+func (m *WorkspaceManager) guiLayoutMovePaneToTab(req daemon.GUILayoutMovePaneToTabRequest) (daemon.MuxOKResponse, error) {
+	if req.TargetTabID <= 0 {
+		return daemon.MuxOKResponse{}, invalidControl("targetTabId is required")
+	}
+	m.mu.RLock()
+	var ws *Workspace
+	if req.WorkspaceID > 0 {
+		for _, cand := range m.workspaces {
+			if cand != nil && cand.ID == req.WorkspaceID {
+				ws = cand
+				break
+			}
+		}
+	} else {
+		ws = m.activeWorkspaceLocked()
+	}
+	if ws == nil {
+		m.mu.RUnlock()
+		return daemon.MuxOKResponse{}, notFoundControl("workspace not found")
+	}
+	srcID := req.SourcePaneID
+	if srcID <= 0 && req.SourcePaneUID != "" {
+		for id, p := range ws.Panes {
+			if p != nil && p.UID == req.SourcePaneUID {
+				srcID = id
+				break
+			}
+		}
+	}
+	srcPane := ws.Panes[srcID]
+	var dstTab *WorkspaceTab
+	for _, t := range ws.tabs {
+		if t != nil && t.ID == req.TargetTabID {
+			dstTab = t
+			break
+		}
+	}
+	if srcPane == nil || dstTab == nil {
+		m.mu.RUnlock()
+		return daemon.MuxOKResponse{}, notFoundControl("source pane or target tab not found")
+	}
+	if srcPane.tab == dstTab {
+		m.mu.RUnlock()
+		return daemon.MuxOKResponse{OK: true, WorkspaceID: ws.ID, TabID: dstTab.ID, PaneID: srcID}, nil
+	}
+	dstPaneID := dstTab.ActivePaneID
+	if dstPaneID <= 0 || dstTab.Layout == nil || dstTab.Layout.FindLeaf(dstPaneID) == nil {
+		if dstTab.Layout != nil {
+			if leaves := dstTab.Layout.LeafIDs(); len(leaves) > 0 {
+				dstPaneID = leaves[0]
+			}
+		}
+	}
+	wsID := ws.ID
+	m.mu.RUnlock()
+
+	if dstPaneID <= 0 {
+		return daemon.MuxOKResponse{}, notFoundControl("target tab has no visible destination pane")
+	}
+	if err := m.JoinPane(srcID, dstPaneID, SplitHorizontal, 0.5, false); err != nil {
+		return daemon.MuxOKResponse{}, invalidControl(err.Error())
+	}
+	m.publishEvent(daemon.MuxEvent{Type: "layout.changed", WorkspaceID: wsID, TabID: req.TargetTabID, PaneID: srcID})
+	return daemon.MuxOKResponse{OK: true, WorkspaceID: wsID, TabID: req.TargetTabID, PaneID: srcID}, nil
+}
+
 func (m *WorkspaceManager) findWorkspaceAndTabLocked(wsID, tabID int) (*Workspace, *WorkspaceTab) {
 	var ws *Workspace
 	if wsID > 0 {
@@ -1102,6 +1187,47 @@ func (m *WorkspaceManager) guiPTYTab(req daemon.GUIPTYTabRequest) (daemon.GUIPTY
 			m.mu.Unlock()
 			return daemon.GUIPTYTabResponse{}, invalidControl(err.Error())
 		}
+	case "move":
+		if len(p.Terms) < 2 {
+			outID = req.TermTabID
+			break
+		}
+		oldIdx := -1
+		for i, tt := range p.Terms {
+			if tt != nil && tt.ID == req.TermTabID {
+				oldIdx = i
+				break
+			}
+		}
+		if oldIdx < 0 {
+			m.mu.Unlock()
+			return daemon.GUIPTYTabResponse{}, notFoundControl("terminal tab not found")
+		}
+		newIdx := req.NewIndex
+		if newIdx < 0 {
+			newIdx = 0
+		}
+		if newIdx >= len(p.Terms) {
+			newIdx = len(p.Terms) - 1
+		}
+		if newIdx != oldIdx {
+			var activeTT *TerminalTab
+			if p.ActiveTab >= 0 && p.ActiveTab < len(p.Terms) {
+				activeTT = p.Terms[p.ActiveTab]
+			}
+			moved := p.Terms[oldIdx]
+			p.Terms = append(p.Terms[:oldIdx], p.Terms[oldIdx+1:]...)
+			p.Terms = append(p.Terms[:newIdx], append([]*TerminalTab{moved}, p.Terms[newIdx:]...)...)
+			if activeTT != nil {
+				for i, tt := range p.Terms {
+					if tt == activeTT {
+						p.ActiveTab = i
+						break
+					}
+				}
+			}
+		}
+		outID = req.TermTabID
 	default:
 		m.mu.Unlock()
 		return daemon.GUIPTYTabResponse{}, invalidControl("unknown pty_tab op " + req.Op)

@@ -63,6 +63,33 @@ export interface GroupDraft {
   targets?: string[]
 }
 
+export interface PaneDragState {
+  uid: string
+  title: string
+  kind: string
+  workspaceId: number
+  tabId: number
+  x: number
+  y: number
+  targetPaneUid: string | null
+  targetZone: 'left' | 'right' | 'top' | 'bottom' | 'swap' | null
+  targetTabId: number | null
+  targetTabLabel: string | null
+  targetNewTab: boolean
+}
+
+export interface FileViewerState {
+  open: boolean
+  workspaceId: number
+  path: string
+  line?: number
+  nonce: number
+}
+
+function normalizeViewerPath(p: string): string {
+  return (p || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '').trim()
+}
+
 export interface WorkbenchState {
   health: HealthResponse | null
   authRequired: boolean
@@ -110,6 +137,8 @@ export interface WorkbenchState {
   agentDrafts: Record<string, AgentDraft>
   groupDrafts: Record<string, GroupDraft>
   recentCommandIds: string[]
+  paneDrag: PaneDragState | null
+  fileViewer: FileViewerState | null
 
   // Actions
   bootstrap: () => Promise<void>
@@ -148,6 +177,10 @@ export interface WorkbenchState {
   setGroupDraft: (groupId: string, patch: Partial<GroupDraft>) => void
   clearGroupDraft: (groupId: string) => void
   recordRecentCommand: (id: string) => void
+  setPaneDrag: (drag: PaneDragState | null) => void
+  clearPaneDrag: () => void
+  toggleFileViewer: (path: string, opts?: { workspaceId?: number; line?: number }) => void
+  closeFileViewer: () => void
   toggleFloatingTerminal: (opts?: { cmd?: string; title?: string }) => Promise<void>
   closeFloatingTerminal: () => Promise<void>
   toggleSyncInput: () => Promise<void>
@@ -182,6 +215,8 @@ export interface WorkbenchState {
   killWorkspace: (workspaceRef: string) => Promise<void>
   newTab: (kind?: string, agent?: string) => Promise<void>
   closeTab: (workspaceId: number, tabId: number) => Promise<void>
+  moveTab: (workspaceId: number, tabId: number, newIndex: number) => Promise<void>
+  movePaneToTab: (workspaceId: number, sourcePaneUid: string, targetTabId: number) => Promise<void>
   splitPane: (axis: 'horizontal' | 'vertical', kind: string, opts?: { target?: string; agent?: string; title?: string }) => Promise<void>
   zoomPane: (target?: string, mode?: 'toggle' | 'on' | 'off') => Promise<void>
   hidePane: (target: string) => Promise<void>
@@ -196,7 +231,7 @@ export interface WorkbenchState {
   agentOp: (target: string, op: string, opts?: { value?: string; providerId?: string; followUp?: boolean }) => Promise<void>
   approvePermission: (target: string, permissionId: string, decision: 'allow' | 'always' | 'deny' | 'cancel') => Promise<void>
   sendPTYInput: (target: string, text: string, termTabId?: number) => Promise<void>
-  ptyTabOp: (op: 'new' | 'switch' | 'close' | 'rename', target: string, opts?: { termTabId?: number; title?: string; cmd?: string }) => Promise<void>
+  ptyTabOp: (op: 'new' | 'switch' | 'close' | 'rename' | 'move', target: string, opts?: { termTabId?: number; title?: string; cmd?: string; newIndex?: number }) => Promise<void>
 }
 
 let eventsCleanup: (() => void) | null = null
@@ -499,6 +534,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     agentDrafts: {},
     groupDrafts: {},
     recentCommandIds: loadRecentCommandIds(),
+    paneDrag: null,
+    fileViewer: null,
 
     bootstrap: async () => {
       if (bootstrapPromise) return bootstrapPromise
@@ -816,6 +853,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         set({ newGroupModalOpen: false })
         return true
       }
+      if (s.fileViewer?.open) {
+        set({ fileViewer: null })
+        return true
+      }
       if (s.permissionDrawerOpen) {
         set({ permissionDrawerOpen: false })
         return true
@@ -870,6 +911,35 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         return { recentCommandIds: next }
       })
     },
+    setPaneDrag: (drag) => set({ paneDrag: drag }),
+    clearPaneDrag: () => set({ paneDrag: null }),
+    toggleFileViewer: (path, opts) => {
+      const trimmed = (path || '').trim()
+      if (!trimmed) return
+      const norm = normalizeViewerPath(trimmed)
+      const snap = get().snapshot
+      const activeWS = snap?.workspaces.find((w) => w.active) || snap?.workspaces[0]
+      const wsId = opts?.workspaceId || activeWS?.id || 0
+      const cur = get().fileViewer
+      if (
+        cur?.open &&
+        normalizeViewerPath(cur.path) === norm &&
+        (opts?.line === undefined || opts.line === cur.line)
+      ) {
+        set({ fileViewer: null })
+        return
+      }
+      set({
+        fileViewer: {
+          open: true,
+          workspaceId: wsId,
+          path: trimmed,
+          line: opts?.line && opts.line > 0 ? opts.line : undefined,
+          nonce: Date.now() + Math.random(),
+        },
+      })
+    },
+    closeFileViewer: () => set({ fileViewer: null }),
     toggleFloatingTerminal: async (opts) => {
       const pId = get().activeProjectId
       if (!pId) return
@@ -991,18 +1061,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       await get().togglePaneKind(kind)
     },
     openFileInPane: async (path, line) => {
-      const pId = get().activeProjectId
-      if (!pId || !path) return
-      try {
-        await callRPC(pId, 'mux.open', { path, line: line || 0 })
-        await get().refreshSnapshot()
-        set((s) => ({
-          filesOpenRevision: s.filesOpenRevision + 1,
-          pendingFileJump: { path, line: line && line > 0 ? line : undefined },
-        }))
-      } catch (err) {
-        get().toast(err instanceof Error ? err.message : `Failed to open ${path}`, 'danger')
-      }
+      if (!path) return
+      const snap = get().snapshot
+      const activeWS = snap?.workspaces.find((w) => w.active) || snap?.workspaces[0]
+      const wsId = activeWS?.id || 0
+      set({
+        fileViewer: {
+          open: true,
+          workspaceId: wsId,
+          path,
+          line: line && line > 0 ? line : undefined,
+          nonce: Date.now() + Math.random(),
+        },
+      })
     },
     openGroupInPane: async (groupId) => {
       const pId = get().activeProjectId
@@ -1121,6 +1192,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       await runAction('mux.kill_tab', { workspace: `w${workspaceId}`, tabId })
     },
 
+    moveTab: async (workspaceId, tabId, newIndex) => {
+      await runAction('gui.tab.move', { workspaceId, tabId, newIndex }, true)
+    },
+
+    movePaneToTab: async (workspaceId, sourcePaneUid, targetTabId) => {
+      await runAction('gui.layout.move_pane_to_tab', { workspaceId, sourcePaneUid, targetTabId }, true)
+    },
+
     splitPane: async (axis, kind, opts) => {
       await runAction('mux.split', {
         axis,
@@ -1229,6 +1308,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
           termTabId: opts?.termTabId || 0,
           title: opts?.title,
           cmd: opts?.cmd,
+          newIndex: opts?.newIndex,
         })
         await get().refreshSnapshot()
       } catch (err) {

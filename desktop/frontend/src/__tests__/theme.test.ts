@@ -31,10 +31,10 @@ describe('theme mapping', () => {
 
   it('maps Mist & Navy dual-tone contrast tokens and chrome polarity', () => {
     const vars = themeToCSSVars(DEFAULT_MIST_NAVY_THEME)
-    expect(vars['--canvas-bg']).toBe('#e8ecf3')
-    expect(vars['--sidebar-bg']).toBe('#16243d')
-    expect(vars['--topbar-bg']).toBe('#142138')
-    expect(vars['--rail-bg']).toBe('#101b2e')
+    expect(vars['--canvas-bg']).toBe('#e2e8f2')
+    expect(vars['--sidebar-bg']).toBe('#131e33')
+    expect(vars['--topbar-bg']).toBe('#121c30')
+    expect(vars['--rail-bg']).toBe('#0e1728')
     expect(vars['--accent']).toBe('#2563eb')
     expect(vars['--accent-2']).toBe('#d97706')
 

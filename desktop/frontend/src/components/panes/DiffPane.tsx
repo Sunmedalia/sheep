@@ -687,8 +687,8 @@ export const DiffPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     >
       {/* Sub-toolbar */}
       <div
-        className="h-10 px-2.5 flex items-center justify-between gap-2 shrink-0 select-none overflow-x-auto"
-        style={{ background: 'var(--raised)', borderBottom: '1px solid var(--border)' }}
+        className="h-9 px-2.5 flex items-center justify-between gap-2 shrink-0 select-none overflow-x-auto"
+        style={{ background: 'transparent', borderBottom: '1px solid var(--glass-border)' }}
       >
         <div className="flex items-center gap-1.5">
           <div className="dodo-segmented" role="tablist" aria-label="Diff workbench tab">

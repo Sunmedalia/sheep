@@ -134,6 +134,7 @@ export const Sidebar: React.FC = () => {
     togglePaneKind,
     focusOrOpenPaneKind,
     openFileInPane,
+    toggleFileViewer,
     openDiffFile,
     openGroupInPane,
     setTasksDrawerOpen,
@@ -175,6 +176,7 @@ export const Sidebar: React.FC = () => {
       togglePaneKind: s.togglePaneKind,
       focusOrOpenPaneKind: s.focusOrOpenPaneKind,
       openFileInPane: s.openFileInPane,
+      toggleFileViewer: s.toggleFileViewer,
       openDiffFile: s.openDiffFile,
       openGroupInPane: s.openGroupInPane,
       setTasksDrawerOpen: s.setTasksDrawerOpen,
@@ -199,6 +201,7 @@ export const Sidebar: React.FC = () => {
     })),
   )
 
+  const fileViewer = useWorkbenchStore((s) => s.fileViewer)
   const [expandedWS, setExpandedWS] = useState<Record<number, boolean>>({})
   const [showArchivedGroups, setShowArchivedGroups] = useState(false)
   const [editingWSId, setEditingWSId] = useState<number | null>(null)
@@ -1239,44 +1242,68 @@ export const Sidebar: React.FC = () => {
 
             {sidebarMode === 'files' && (
               <div className="flex flex-col gap-0.5">
-                {(fileTree?.rows || []).map((row) => (
-                  <button
-                    key={row.path}
-                    type="button"
-                    draggable={!row.dir}
-                    onDragStart={(e) => {
-                      if (row.dir) return
-                      e.dataTransfer.setData('application/x-dodo-file', row.relPath)
-                      e.dataTransfer.setData('text/plain', `@${row.relPath}`)
-                      e.dataTransfer.effectAllowed = 'copy'
-                    }}
-                    onClick={() => {
-                      if (row.dir) void loadFiles({ togglePath: row.path })
-                      else void openFileInPane(row.relPath)
-                    }}
-                    onContextMenu={(e) => openFileRowMenu(e, row)}
-                    style={{
-                      paddingLeft: `${6 + row.depth * 12}px`,
-                      color: row.dir ? 'var(--sidebar-fg)' : 'color-mix(in srgb, var(--sidebar-fg) 80%, transparent)',
-                    }}
-                    className="w-full pr-2 py-1 rounded-[6px] flex items-center gap-1.5 text-left text-[11.5px] hover:bg-[var(--sidebar-active)]"
-                    title={row.dir ? row.relPath : `${row.relPath} (drag into Agent to cite · right-click for actions)`}
-                  >
-                    {row.dir ? (
-                      <>
-                        {row.expanded ? <ChevronDown size={11} style={{ color: 'var(--sidebar-muted)' }} /> : <ChevronRight size={11} style={{ color: 'var(--sidebar-muted)' }} />}
-                        {row.expanded ? (
-                          <FolderOpen size={12} style={{ color: 'var(--sidebar-accent)' }} className="shrink-0" />
-                        ) : (
-                          <Folder size={12} style={{ color: 'var(--sidebar-accent)' }} className="shrink-0" />
-                        )}
-                      </>
-                    ) : (
-                      <FileTypeIcon name={row.name} size={12} className="ml-3" />
-                    )}
-                    <span className="truncate font-mono-code">{row.name}</span>
-                  </button>
-                ))}
+                {(fileTree?.rows || []).map((row) => {
+                  const normRow = row.relPath.replace(/\\/g, '/').replace(/^\.\//, '')
+                  const normOpen = fileViewer?.open
+                    ? fileViewer.path.replace(/\\/g, '/').replace(/^\.\//, '')
+                    : ''
+                  const isOpenFile = !row.dir && Boolean(normOpen) && normOpen === normRow
+                  return (
+                    <button
+                      key={row.path}
+                      type="button"
+                      draggable={!row.dir}
+                      onDragStart={(e) => {
+                        if (row.dir) return
+                        e.dataTransfer.setData('application/x-dodo-file', row.relPath)
+                        e.dataTransfer.setData('text/plain', `@${row.relPath}`)
+                        e.dataTransfer.effectAllowed = 'copy'
+                      }}
+                      onClick={() => {
+                        if (row.dir) void loadFiles({ togglePath: row.path })
+                        else toggleFileViewer(row.relPath, { workspaceId: activeWSID })
+                      }}
+                      onContextMenu={(e) => openFileRowMenu(e, row)}
+                      style={{
+                        paddingLeft: `${6 + row.depth * 12}px`,
+                        background: isOpenFile ? 'var(--sidebar-active)' : undefined,
+                        color: isOpenFile
+                          ? 'var(--sidebar-fg)'
+                          : row.dir
+                            ? 'var(--sidebar-fg)'
+                            : 'color-mix(in srgb, var(--sidebar-fg) 80%, transparent)',
+                      }}
+                      className="w-full pr-2 py-1 rounded-[6px] flex items-center gap-1.5 text-left text-[11.5px] hover:bg-[var(--sidebar-active)] cursor-pointer"
+                      title={
+                        row.dir
+                          ? row.relPath
+                          : isOpenFile
+                            ? `${row.relPath} (click again to hide)`
+                            : `${row.relPath} (click to preview · drag into Agent to cite)`
+                      }
+                    >
+                      {row.dir ? (
+                        <>
+                          {row.expanded ? <ChevronDown size={11} style={{ color: 'var(--sidebar-muted)' }} /> : <ChevronRight size={11} style={{ color: 'var(--sidebar-muted)' }} />}
+                          {row.expanded ? (
+                            <FolderOpen size={12} style={{ color: 'var(--sidebar-accent)' }} className="shrink-0" />
+                          ) : (
+                            <Folder size={12} style={{ color: 'var(--sidebar-accent)' }} className="shrink-0" />
+                          )}
+                        </>
+                      ) : (
+                        <FileTypeIcon name={row.name} size={12} className="ml-3" />
+                      )}
+                      <span className="truncate font-mono-code flex-1">{row.name}</span>
+                      {isOpenFile && (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ background: 'var(--sidebar-accent)' }}
+                        />
+                      )}
+                    </button>
+                  )
+                })}
                 {(fileTree?.rows || []).length === 0 && (
                   <div className="p-3 text-[11.5px]" style={{ color: 'var(--sidebar-muted)' }}>
                     {loadingFiles ? 'Loading files...' : 'No matching files.'}

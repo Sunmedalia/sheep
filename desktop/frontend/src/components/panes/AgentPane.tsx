@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 import {
   ArrowDown,
   Bot,
+  Check,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -14,7 +15,6 @@ import {
   Search,
   ShieldAlert,
   Sparkles,
-  Trash2,
   X,
 } from 'lucide-react'
 import { callRPC } from '../../api/client'
@@ -27,10 +27,10 @@ import type {
   GUIPaneInfo,
   GUIPermissionEntry,
   GUIRewindPointDTO,
+  GUISlashCommandDTO,
 } from '../../api/types'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
-import { PopoverSelect } from '../shared/PopoverSelect'
 import { AgentComposer, type LongPaste } from './agent/AgentComposer'
 import { AgentWelcome } from './agent/AgentWelcome'
 import { CodeBlock } from './agent/CodeBlock'
@@ -197,13 +197,14 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const [planOpen, setPlanOpen] = useState(true)
   const [showJumpBottom, setShowJumpBottom] = useState(false)
 
-  // Floating overlays: Session History & Checkpoint Rewind
+  // Floating overlays: Session History, Checkpoint Rewind & Agent Switcher (opened via slash commands)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyQuery, setHistoryQuery] = useState('')
   const [sessions, setSessions] = useState<GUIAgentSessionDTO[]>([])
   const [rewindOpen, setRewindOpen] = useState(false)
   const [rewindPoints, setRewindPoints] = useState<GUIRewindPointDTO[]>([])
   const [restoreFiles, setRestoreFiles] = useState(true)
+  const [agentSwitcherOpen, setAgentSwitcherOpen] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -213,7 +214,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const historyTimerRef = useRef<number | null>(null)
   const historyWrapRef = useRef<HTMLDivElement>(null)
   const rewindWrapRef = useRef<HTMLDivElement>(null)
-  const toolbarRef = useRef<HTMLDivElement>(null)
+  const agentSwitcherWrapRef = useRef<HTMLDivElement>(null)
   const didMountDraftRef = useRef(false)
 
   useEffect(() => {
@@ -229,15 +230,17 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   }, [pane.uid, prompt, pastes, images, effort, setAgentDraft, clearAgentDraft])
 
   useEffect(() => {
-    if (!historyOpen && !rewindOpen) return
+    if (!historyOpen && !rewindOpen && !agentSwitcherOpen) return
     const onDocDown = (e: MouseEvent) => {
       const target = e.target as Node
-      if (toolbarRef.current?.contains(target)) return
       if (historyOpen && historyWrapRef.current && !historyWrapRef.current.contains(target)) {
         setHistoryOpen(false)
       }
       if (rewindOpen && rewindWrapRef.current && !rewindWrapRef.current.contains(target)) {
         setRewindOpen(false)
+      }
+      if (agentSwitcherOpen && agentSwitcherWrapRef.current && !agentSwitcherWrapRef.current.contains(target)) {
+        setAgentSwitcherOpen(false)
       }
     }
     const onKey = (e: KeyboardEvent) => {
@@ -245,6 +248,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         e.stopPropagation()
         setHistoryOpen(false)
         setRewindOpen(false)
+        setAgentSwitcherOpen(false)
       }
     }
     document.addEventListener('mousedown', onDocDown)
@@ -253,7 +257,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
       document.removeEventListener('mousedown', onDocDown)
       window.removeEventListener('keydown', onKey, true)
     }
-  }, [historyOpen, rewindOpen])
+  }, [historyOpen, rewindOpen, agentSwitcherOpen])
 
   useEffect(() => {
     void refreshAgent(pane.uid)
@@ -292,7 +296,27 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const queued = ag?.queued || []
   const availableModels = ag?.availableModels || []
   const availableAgents = ag?.availableAgents || []
-  const slashCommands = ag?.slashCommands || []
+  const slashCommands = useMemo<GUISlashCommandDTO[]>(() => {
+    const guiCommands: GUISlashCommandDTO[] = [
+      { name: '/history', description: 'Browse and resume saved sessions' },
+      { name: '/resume', description: 'Resume a previous session' },
+      { name: '/rewind', description: 'Open checkpoint rewind picker (or /rewind <id>)' },
+      { name: '/compact', description: 'Compact conversation context to save tokens' },
+      { name: '/clear', description: 'Clear conversation transcript' },
+    ]
+    if (availableAgents.length > 0) {
+      guiCommands.push({ name: '/agent', description: 'Switch agent runtime (Native / ACP)' })
+    }
+    const seen = new Set<string>()
+    const merged: GUISlashCommandDTO[] = []
+    for (const c of [...guiCommands, ...(ag?.slashCommands || [])]) {
+      const key = c.name.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      merged.push(c)
+    }
+    return merged
+  }, [ag?.slashCommands, availableAgents.length])
   const launchTools = snapshot?.launchTools || []
   const activeWS = snapshot?.workspaces?.find((w) => w.id === pane.workspaceId) || snapshot?.workspaces?.find((w) => w.active)
 
@@ -375,6 +399,61 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     const finalPrompt = parts.join('\n\n')
     if (!finalPrompt && images.length === 0) return
 
+    // Intercept GUI-native slash commands cleanly before dispatching to LLM.
+    if (!queue && pastes.length === 0 && images.length === 0 && finalPrompt.startsWith('/')) {
+      const match = /^(\/\S+)(?:\s+([\s\S]*))?$/.exec(finalPrompt)
+      const cmd = match?.[1].toLowerCase() || ''
+      const arg = (match?.[2] || '').trim()
+      if (cmd === '/history' || cmd === '/resume') {
+        setPrompt('')
+        clearAgentDraft(pane.uid)
+        setRewindOpen(false)
+        setAgentSwitcherOpen(false)
+        setHistoryQuery(arg)
+        setHistoryOpen(true)
+        void loadSessions(arg)
+        return
+      }
+      if (cmd === '/rewind' && !arg) {
+        setPrompt('')
+        clearAgentDraft(pane.uid)
+        setHistoryOpen(false)
+        setAgentSwitcherOpen(false)
+        setRewindOpen(true)
+        void loadRewinds()
+        return
+      }
+      if (cmd === '/clear' && !arg) {
+        setPrompt('')
+        clearAgentDraft(pane.uid)
+        await agentOp(pane.uid, 'clear')
+        return
+      }
+      if (cmd === '/compact' && !arg) {
+        setPrompt('')
+        clearAgentDraft(pane.uid)
+        await agentOp(pane.uid, 'compact')
+        return
+      }
+      if (cmd === '/agent') {
+        setPrompt('')
+        clearAgentDraft(pane.uid)
+        if (arg) {
+          const hit = availableAgents.find(
+            (a) => a.id.toLowerCase() === arg.toLowerCase() || a.label.toLowerCase() === arg.toLowerCase(),
+          )
+          if (hit) {
+            await agentOp(pane.uid, 'switch', { value: hit.id })
+            return
+          }
+        }
+        setHistoryOpen(false)
+        setRewindOpen(false)
+        setAgentSwitcherOpen(true)
+        return
+      }
+    }
+
     setPrompt('')
     setPastes([])
     const attach = images
@@ -393,12 +472,6 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const ctxPct = ctxWindow > 0 ? Math.min(100, Math.round(((ag?.lastPrompt || 0) / ctxWindow) * 100)) : 0
   const cachePct = ag && ag.lastPrompt > 0 ? Math.min(100, Math.round((ag.lastCacheRead / ag.lastPrompt) * 100)) : 0
 
-  const agentOptions = availableAgents.map((a) => ({
-    value: a.id,
-    label: a.label,
-    badge: a.isNative ? 'native' : 'acp',
-  }))
-
   const planDone = plan.filter((p) => p.status === 'completed').length
   const planPct = plan.length > 0 ? Math.round((planDone / plan.length) * 100) : 0
 
@@ -412,132 +485,42 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
 
   return (
     <div className="relative flex flex-col w-full h-full min-w-0 min-h-0" style={{ background: 'transparent' }}>
-      {/* Streamlined Agent Top Toolbar */}
-      <div
-        ref={toolbarRef}
-        className="px-3 h-8 flex items-center justify-between gap-2 shrink-0 select-none"
-        style={{ background: 'color-mix(in srgb, var(--raised) 35%, transparent)', borderBottom: '1px solid var(--glass-border)' }}
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          {agentOptions.length > 0 ? (
-            <PopoverSelect
-              compact
-              searchable={false}
-              value={ag?.agentId || 'dodo'}
-              options={agentOptions}
-              ariaLabel="Switch agent"
-              title="Switch Agent (Native / ACP)"
-              icon={<Sparkles size={11} style={{ color: 'var(--accent)' }} />}
-              maxWidth={170}
-              onChange={(val) => void agentOp(pane.uid, 'switch', { value: val })}
-            />
-          ) : (
-            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold">
-              <Sparkles size={12} style={{ color: 'var(--accent)' }} />
-              {displayAgentName}
-            </span>
-          )}
-          {ag?.turnActive && (
-            <span
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold"
-              style={{ background: 'color-mix(in srgb, var(--accent) 14%, transparent)', color: 'var(--accent)' }}
-            >
-              <Loader2 size={10} className="animate-spin" />
-              <span>Working</span>
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              const next = !historyOpen
-              setHistoryOpen(next)
-              setRewindOpen(false)
-              if (next) void loadSessions(historyQuery)
-            }}
-            title="Session History"
-            className="h-6 px-2 rounded-full text-[11px] font-medium inline-flex items-center gap-1 hover:bg-[var(--raised)]"
-            style={{ color: historyOpen ? 'var(--accent)' : 'var(--muted)' }}
-          >
-            <History size={12} />
-            <span className="hidden md:inline">History</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const next = !rewindOpen
-              setRewindOpen(next)
-              setHistoryOpen(false)
-              if (next) void loadRewinds()
-            }}
-            title="Rewind Checkpoints"
-            className="h-6 px-2 rounded-full text-[11px] font-medium inline-flex items-center gap-1 hover:bg-[var(--raised)]"
-            style={{ color: rewindOpen ? 'var(--warning)' : 'var(--muted)' }}
-          >
-            <RotateCcw size={11} />
-            <span className="hidden md:inline">Rewind</span>
-            {(ag?.rewindCount || 0) > 0 && (
-              <span
-                className="px-1 rounded-full text-[9.5px] font-bold tabular-nums"
-                style={{ background: 'color-mix(in srgb, var(--warning) 20%, transparent)', color: 'var(--warning)' }}
-              >
-                {ag!.rewindCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => void agentOp(pane.uid, 'compact')}
-            className="h-6 px-2 rounded-full text-[11px] font-medium hover:bg-[var(--raised)]"
-            style={{ color: 'var(--muted)' }}
-          >
-            Compact
-          </button>
-          <button
-            type="button"
-            onClick={() => void agentOp(pane.uid, 'clear')}
-            title="Clear Conversation"
-            className="h-6 w-6 flex items-center justify-center rounded-full hover:bg-[var(--raised)]"
-            style={{ color: 'var(--muted)' }}
-          >
-            <Trash2 size={12} />
-          </button>
-        </div>
-      </div>
-
-      {/* Floating History Overlay */}
+      {/* Floating History Overlay (/history, /resume) */}
       {historyOpen && (
         <div
           ref={historyWrapRef}
           data-testid="agent-history-panel"
-          className="dodo-glass-sheet absolute top-10 right-3 z-40 w-[340px] max-w-[calc(100%-24px)] p-3 flex flex-col gap-2 max-h-72"
+          className="dodo-glass-sheet absolute top-3 left-1/2 -translate-x-1/2 z-40 w-[380px] max-w-[calc(100%-24px)] p-3 flex flex-col gap-2 max-h-80"
         >
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <Search size={11} className="absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: 'var(--muted)' }} />
-              <input
-                autoFocus
-                value={historyQuery}
-                onChange={(e) => {
-                  const nextQ = e.target.value
-                  setHistoryQuery(nextQ)
-                  if (historyTimerRef.current !== null) {
-                    window.clearTimeout(historyTimerRef.current)
-                  }
-                  historyTimerRef.current = window.setTimeout(() => {
-                    void loadSessions(nextQ)
-                  }, 200)
-                }}
-                placeholder="Search saved sessions..."
-                className="w-full h-7 pl-7 pr-2 rounded-[7px] text-[11.5px] outline-none"
-                style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
-              />
-            </div>
-            <button type="button" onClick={() => setHistoryOpen(false)} style={{ color: 'var(--muted)' }}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold inline-flex items-center gap-1.5">
+              <History size={13} style={{ color: 'var(--accent)' }} />
+              <span>Session History</span>
+              <kbd className="dodo-kbd text-[9.5px] h-[16px] px-1">/history</kbd>
+            </span>
+            <button type="button" onClick={() => setHistoryOpen(false)} style={{ color: 'var(--muted)' }} className="cursor-pointer">
               <X size={14} />
             </button>
+          </div>
+          <div className="relative">
+            <Search size={11} className="absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: 'var(--muted)' }} />
+            <input
+              autoFocus
+              value={historyQuery}
+              onChange={(e) => {
+                const nextQ = e.target.value
+                setHistoryQuery(nextQ)
+                if (historyTimerRef.current !== null) {
+                  window.clearTimeout(historyTimerRef.current)
+                }
+                historyTimerRef.current = window.setTimeout(() => {
+                  void loadSessions(nextQ)
+                }, 200)
+              }}
+              placeholder="Search saved sessions..."
+              className="w-full h-7 pl-7 pr-2 rounded-[7px] text-[11.5px] outline-none"
+              style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+            />
           </div>
           <div className="flex-1 overflow-y-auto flex flex-col gap-1">
             {sessions.length === 0 ? (
@@ -563,7 +546,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                       void agentOp(pane.uid, 'resume', { value: s.sessionId })
                       setHistoryOpen(false)
                     }}
-                    className="h-6 px-2.5 rounded-full text-[10.5px] font-semibold shrink-0"
+                    className="h-6 px-2.5 rounded-full text-[10.5px] font-semibold shrink-0 cursor-pointer"
                     style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
                   >
                     Resume
@@ -575,21 +558,25 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         </div>
       )}
 
-      {/* Floating Rewind Overlay */}
+      {/* Floating Rewind Overlay (/rewind) */}
       {rewindOpen && (
         <div
           ref={rewindWrapRef}
           data-testid="agent-rewind-panel"
-          className="dodo-glass-sheet absolute top-10 right-3 z-40 w-[360px] max-w-[calc(100%-24px)] p-3 flex flex-col gap-2 max-h-72"
+          className="dodo-glass-sheet absolute top-3 left-1/2 -translate-x-1/2 z-40 w-[380px] max-w-[calc(100%-24px)] p-3 flex flex-col gap-2 max-h-80"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-semibold">Rewind Checkpoints</span>
+            <span className="text-[12px] font-semibold inline-flex items-center gap-1.5">
+              <RotateCcw size={13} style={{ color: 'var(--warning)' }} />
+              <span>Rewind Checkpoints</span>
+              <kbd className="dodo-kbd text-[9.5px] h-[16px] px-1">/rewind</kbd>
+            </span>
             <div className="flex items-center gap-2.5">
               <label className="inline-flex items-center gap-1 text-[10.5px]" style={{ color: 'var(--muted)' }}>
                 <input type="checkbox" checked={restoreFiles} onChange={(e) => setRestoreFiles(e.target.checked)} />
                 Restore files
               </label>
-              <button type="button" onClick={() => setRewindOpen(false)} style={{ color: 'var(--muted)' }}>
+              <button type="button" onClick={() => setRewindOpen(false)} style={{ color: 'var(--muted)' }} className="cursor-pointer">
                 <X size={14} />
               </button>
             </div>
@@ -615,7 +602,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                   <button
                     type="button"
                     onClick={() => void handleRewind(pt)}
-                    className="h-6 px-2.5 rounded-full text-[10.5px] font-semibold shrink-0"
+                    className="h-6 px-2.5 rounded-full text-[10.5px] font-semibold shrink-0 cursor-pointer"
                     style={{ background: 'var(--warning)', color: 'var(--on-warning)' }}
                   >
                     Rewind
@@ -623,6 +610,54 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
                 </div>
               ))
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Floating Agent Switcher Overlay (/agent) */}
+      {agentSwitcherOpen && (
+        <div
+          ref={agentSwitcherWrapRef}
+          data-testid="agent-switcher-panel"
+          className="dodo-glass-sheet absolute top-3 left-1/2 -translate-x-1/2 z-40 w-[300px] max-w-[calc(100%-24px)] p-3 flex flex-col gap-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold inline-flex items-center gap-1.5">
+              <Sparkles size={13} style={{ color: 'var(--accent)' }} />
+              <span>Switch Agent</span>
+              <kbd className="dodo-kbd text-[9.5px] h-[16px] px-1">/agent</kbd>
+            </span>
+            <button type="button" onClick={() => setAgentSwitcherOpen(false)} style={{ color: 'var(--muted)' }} className="cursor-pointer">
+              <X size={14} />
+            </button>
+          </div>
+          <div className="flex flex-col gap-1">
+            {availableAgents.map((a) => {
+              const active = a.id === (ag?.agentId || 'dodo')
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => {
+                    void agentOp(pane.uid, 'switch', { value: a.id })
+                    setAgentSwitcherOpen(false)
+                  }}
+                  className="px-2.5 py-2 rounded-[8px] flex items-center justify-between gap-2 text-left text-[12px] hover:bg-[var(--raised)] cursor-pointer"
+                  style={{ background: active ? 'var(--selection)' : 'transparent' }}
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <span className="font-medium truncate">{a.label}</span>
+                    <span
+                      className="px-1.5 py-0.2 rounded text-[9px] uppercase font-semibold shrink-0"
+                      style={{ background: 'var(--raised)', color: 'var(--muted)' }}
+                    >
+                      {a.isNative ? 'native' : 'acp'}
+                    </span>
+                  </span>
+                  {active && <Check size={13} style={{ color: 'var(--accent)' }} className="shrink-0" />}
+                </button>
+              )
+            })}
           </div>
         </div>
       )}
@@ -669,7 +704,7 @@ export const AgentPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
       {/* Transcript Stream */}
       <div className="relative flex-1 min-h-0">
         <div ref={scrollRef} onScroll={handleScroll} className="w-full h-full overflow-y-auto px-4 py-4">
-          <div className="max-w-[820px] w-full mx-auto flex flex-col min-h-full" style={{ gap: 'var(--msg-gap)' }}>
+          <div className="max-w-[960px] w-full mx-auto flex flex-col min-h-full" style={{ gap: 'var(--msg-gap)' }}>
             {items.length === 0 && perms.length === 0 ? (
               <AgentWelcome
                 workspaceTitle={activeWS?.title}

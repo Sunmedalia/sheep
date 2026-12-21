@@ -2,11 +2,11 @@
 @import "@xterm/xterm/css/xterm.css";
 
 :root {
-  /* Default studio theme: Mist & Navy (cool mist canvas + deep architectural navy chrome) */
-  --bg: #f1f3f7;
-  --surface: #ffffff;
-  --raised: #f3f5f9;
-  --chrome: #142138;
+  /* Default studio theme: Mist & Navy (porcelain canvas + deep navy chrome) */
+  --bg: #e9eef6;
+  --surface: #f2f5fa;
+  --raised: #e9eef6;
+  --chrome: #121c30;
   --fg: #182234;
   --muted: #4d5b73;
   --disabled: #6c7a91;
@@ -17,9 +17,9 @@
   --on-warning: #ffffff;
   --on-danger: #ffffff;
   --on-info: #ffffff;
-  --border: #d4dce8;
+  --border: #cdd6e5;
   --border-focus: #2563eb;
-  --selection: #dce8fa;
+  --selection: #d5e2f8;
   --success: #157a4b;
   --warning: #a35700;
   --danger: #c42b3b;
@@ -30,32 +30,32 @@
   --diff-del-fg: #9e1f2d;
 
   /* Dual-tone studio zone tokens */
-  --canvas-bg: #e8ecf3;
-  --sidebar-bg: #16243d;
-  --sidebar-surface: #1e3050;
-  --sidebar-fg: #e9f0fa;
-  --sidebar-muted: #9db1cf;
-  --sidebar-border: #273b5e;
-  --sidebar-active: #243a61;
-  --sidebar-accent: #6ba3ff;
-  --rail-bg: #101b2e;
-  --rail-fg: #a8bbd8;
-  --rail-active: #1f3254;
-  --topbar-bg: #142138;
-  --topbar-fg: #edf3fc;
-  --topbar-muted: #9bb0cf;
-  --topbar-border: #233657;
-  --topbar-active: #213558;
+  --canvas-bg: #e2e8f2;
+  --sidebar-bg: #131e33;
+  --sidebar-surface: #1b2a47;
+  --sidebar-fg: #eaf0fa;
+  --sidebar-muted: #95a9c7;
+  --sidebar-border: #223456;
+  --sidebar-active: #203254;
+  --sidebar-accent: #6ea6ff;
+  --rail-bg: #0e1728;
+  --rail-fg: #a1b4d2;
+  --rail-active: #1d2d4d;
+  --topbar-bg: #121c30;
+  --topbar-fg: #eef3fc;
+  --topbar-muted: #95a9c7;
+  --topbar-border: #203152;
+  --topbar-active: #1f3050;
 
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", "Maple Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   /* Balanced density tokens (default) */
   --topbar-h: 44px;
-  --statusbar-h: 28px;
-  --pane-header-h: 36px;
+  --statusbar-h: 24px;
+  --pane-header-h: 30px;
   --row-h: 30px;
-  --rail-w: 48px;
+  --rail-w: 44px;
   --ui-fs: 13px;
   --ui-fs-sm: 11.5px;
   --msg-pad: 12px 16px;
@@ -79,8 +79,8 @@
   --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 -1px 0 rgba(255, 255, 255, 0.02);
   --glass-blur: blur(22px) saturate(165%);
   --glass-blur-heavy: blur(32px) saturate(180%);
-  --pane-shadow: 0 8px 24px rgba(0, 0, 0, 0.22), 0 1px 2px rgba(0, 0, 0, 0.14);
-  --pane-focus-shadow: 0 0 0 1px color-mix(in srgb, var(--border-focus) 58%, transparent), 0 12px 30px rgba(0, 0, 0, 0.26);
+  --pane-shadow: 0 4px 16px rgba(0, 0, 0, 0.16), 0 1px 2px rgba(0, 0, 0, 0.1);
+  --pane-focus-shadow: 0 0 0 1px color-mix(in srgb, var(--border-focus) 48%, transparent), 0 6px 20px rgba(0, 0, 0, 0.2);
   --sheet-shadow: 0 24px 64px rgba(0, 0, 0, 0.36), 0 4px 16px rgba(0, 0, 0, 0.18);
   --menu-shadow: 0 14px 36px rgba(15, 23, 42, 0.28), 0 2px 8px rgba(15, 23, 42, 0.14);
 }
@@ -97,8 +97,8 @@
   --glass-border: color-mix(in srgb, var(--fg) 10%, var(--border));
   --glass-border-strong: color-mix(in srgb, var(--fg) 16%, var(--border));
   --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.78), inset 0 -1px 0 rgba(15, 23, 42, 0.03);
-  --pane-shadow: 0 6px 20px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.05);
-  --pane-focus-shadow: 0 0 0 1px color-mix(in srgb, var(--border-focus) 48%, transparent), 0 10px 26px rgba(15, 23, 42, 0.11);
+  --pane-shadow: 0 3px 12px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.035);
+  --pane-focus-shadow: 0 0 0 1px color-mix(in srgb, var(--border-focus) 42%, transparent), 0 6px 18px rgba(15, 23, 42, 0.08);
   --sheet-shadow: 0 24px 58px rgba(15, 23, 42, 0.18), 0 4px 14px rgba(15, 23, 42, 0.08);
 }
 
@@ -158,10 +158,10 @@
 
 :root[data-density="compact"] {
   --topbar-h: 38px;
-  --statusbar-h: 24px;
-  --pane-header-h: 31px;
+  --statusbar-h: 22px;
+  --pane-header-h: 26px;
   --row-h: 26px;
-  --rail-w: 44px;
+  --rail-w: 40px;
   --ui-fs: 12px;
   --ui-fs-sm: 10.5px;
   --msg-pad: 9px 12px;
@@ -174,10 +174,10 @@
 
 :root[data-density="comfortable"] {
   --topbar-h: 48px;
-  --statusbar-h: 30px;
-  --pane-header-h: 40px;
+  --statusbar-h: 26px;
+  --pane-header-h: 34px;
   --row-h: 34px;
-  --rail-w: 52px;
+  --rail-w: 48px;
   --ui-fs: 14px;
   --ui-fs-sm: 12px;
   --msg-pad: 15px 18px;
@@ -260,10 +260,7 @@ body,
 }
 
 .dodo-canvas {
-  background:
-    radial-gradient(900px 520px at 8% 0%, color-mix(in srgb, var(--accent) 5%, transparent), transparent 60%),
-    radial-gradient(760px 460px at 96% 100%, color-mix(in srgb, var(--accent-2) 5%, transparent), transparent 58%),
-    var(--canvas-bg);
+  background: var(--canvas-bg);
 }
 
 :root[data-material="solid"] .dodo-canvas {
@@ -300,8 +297,8 @@ body,
 }
 
 .dodo-glass-pane-header {
-  background: var(--glass-pane-header);
-  border-bottom: 1px solid var(--glass-border);
+  background: transparent;
+  border-bottom: 1px solid color-mix(in srgb, var(--glass-border) 68%, transparent);
 }
 
 .dodo-glass-sheet {
