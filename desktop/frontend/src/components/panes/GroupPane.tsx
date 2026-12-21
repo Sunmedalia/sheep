@@ -1,94 +1,42 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import {
-  Archive,
-  ChevronDown,
   Columns2,
-  Copy,
-  ExternalLink,
-  FileCode2,
   Loader2,
-  MessageSquare,
+  PauseCircle,
   Pin,
+  Play,
   Plus,
-  RotateCcw,
+  Rows2,
   Search,
-  Send,
   Square,
-  Trash2,
   UserPlus,
   Users,
-  X,
 } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { callRPC } from '../../api/client'
-import { openExternalURL } from '../../api/desktop'
 import type {
   GroupCandidateDTO,
   GroupDispatchDTO,
   GroupDTO,
   GroupMemberDTO,
   GroupMessageDTO,
+  GroupPolicyDTO,
   GroupResponseDTO,
   GUIPaneInfo,
 } from '../../api/types'
-import { useShallow } from 'zustand/react/shallow'
-import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { useWorkbenchStore, type GroupComposerMode } from '../../stores/workbenchStore'
 import { isIMEComposing } from '../../utils/ime'
+import { EmptyState } from '../shared/EmptyState'
+import { PopoverSelect, type PopoverOption } from '../shared/PopoverSelect'
 import { ResizableSplit } from '../shared/ResizableSplit'
-import { CodeBlock } from './agent/CodeBlock'
-
-function avatarColor(alias: string): string {
-  const palette = ['#3b82f6', '#8b5cf6', '#ec4899', '#14b8a6', '#f59e0b', '#10b981', '#6366f1', '#f97316']
-  let hash = 0
-  for (let i = 0; i < alias.length; i++) hash = (hash * 31 + alias.charCodeAt(i)) | 0
-  return palette[Math.abs(hash) % palette.length]
-}
-
-type GroupView = 'timeline' | 'compare'
-
-function memberStatusColor(status?: string): string {
-  switch (status) {
-    case 'working': return 'var(--success)'
-    case 'permission': return 'var(--warning)'
-    case 'error': return 'var(--danger)'
-    case 'offline': return 'var(--disabled)'
-    case 'queued': return 'var(--info)'
-    default: return 'var(--accent)'
-  }
-}
-
-const markdownLinkComponents = {
-  a({ href, children, ...rest }: React.AnchorHTMLAttributes<HTMLAnchorElement>) {
-    return (
-      <a
-        {...rest}
-        href={href}
-        onClick={(e) => {
-          e.preventDefault()
-          if (href && /^https?:\/\//i.test(href)) {
-            void openExternalURL(href)
-          }
-        }}
-      >
-        {children}
-      </a>
-    )
-  },
-  pre({ children }: { children?: React.ReactNode }) {
-    const arr = React.Children.toArray(children)
-    const child = React.isValidElement<{ className?: string; children?: React.ReactNode }>(arr[0])
-      ? arr[0]
-      : null
-    if (!child) {
-      return <CodeBlock code={String(children ?? '').replace(/\n$/, '')} />
-    }
-    const className = child.props?.className || ''
-    const langMatch = /language-([^\s]+)/.exec(className)
-    const rawCode = String(child.props?.children || '').replace(/\n$/, '')
-    return <CodeBlock language={langMatch?.[1]} code={rawCode} />
-  },
-}
+import { GroupComposer } from './group/GroupComposer'
+import { GroupInspector, type InspectorTab } from './group/GroupInspector'
+import { GroupRoundCard } from './group/GroupRoundCard'
+import {
+  buildGroupRounds,
+  parseSlashShortcut,
+  prependMentionsIfNeeded,
+} from './group/groupUtils'
 
 export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const {
@@ -97,6 +45,7 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     groupRevision,
     refreshGroups,
     setNewGroupModalOpen,
+    setPermissionDrawerOpen,
     openFileInPane,
     focusPane,
     pendingCitation,
@@ -106,22 +55,25 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     toast,
     setGroupDraft,
     clearGroupDraft,
-  } = useWorkbenchStore(useShallow((s) => ({
-    activeProjectId: s.activeProjectId,
-    groupList: s.groupList,
-    groupRevision: s.groupRevision,
-    refreshGroups: s.refreshGroups,
-    setNewGroupModalOpen: s.setNewGroupModalOpen,
-    openFileInPane: s.openFileInPane,
-    focusPane: s.focusPane,
-    pendingCitation: s.pendingCitation,
-    clearCitation: s.clearCitation,
-    openContextMenu: s.openContextMenu,
-    requestConfirm: s.requestConfirm,
-    toast: s.toast,
-    setGroupDraft: s.setGroupDraft,
-    clearGroupDraft: s.clearGroupDraft,
-  })))
+  } = useWorkbenchStore(
+    useShallow((s) => ({
+      activeProjectId: s.activeProjectId,
+      groupList: s.groupList,
+      groupRevision: s.groupRevision,
+      refreshGroups: s.refreshGroups,
+      setNewGroupModalOpen: s.setNewGroupModalOpen,
+      setPermissionDrawerOpen: s.setPermissionDrawerOpen,
+      openFileInPane: s.openFileInPane,
+      focusPane: s.focusPane,
+      pendingCitation: s.pendingCitation,
+      clearCitation: s.clearCitation,
+      openContextMenu: s.openContextMenu,
+      requestConfirm: s.requestConfirm,
+      toast: s.toast,
+      setGroupDraft: s.setGroupDraft,
+      clearGroupDraft: s.clearGroupDraft,
+    })),
+  )
 
   const [selectedGroupId, setSelectedGroupId] = useState(pane.groupId || '')
   const [group, setGroup] = useState<GroupDTO | null>(null)
@@ -130,59 +82,55 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
   const [decisions, setDecisions] = useState<GroupMessageDTO[]>([])
   const [dispatches, setDispatches] = useState<GroupDispatchDTO[]>([])
   const [hasMore, setHasMore] = useState(false)
+  const [candidates, setCandidates] = useState<GroupCandidateDTO[]>([])
 
-  const [view, setView] = useState<GroupView>('timeline')
-  const [selectedRound, setSelectedRound] = useState<number>(0)
-  const [membersOpen, setMembersOpen] = useState(true)
-  const [decisionsOpen, setDecisionsOpen] = useState(true)
-  const [decisionInput, setDecisionInput] = useState('')
-  const [showDecisionInput, setShowDecisionInput] = useState(false)
+  const [globalLayout, setGlobalLayout] = useState<'stack' | 'matrix'>('stack')
+  const [inspectorOpen, setInspectorOpen] = useState(true)
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('members')
+
+  const [editingTopic, setEditingTopic] = useState(false)
+  const [topicDraft, setTopicDraft] = useState('')
 
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState<GroupMessageDTO[] | null>(null)
 
-  const [addingMember, setAddingMember] = useState(false)
-  const [candidates, setCandidates] = useState<GroupCandidateDTO[]>([])
-  const [candIdx, setCandIdx] = useState(0)
-  const [memberAlias, setMemberAlias] = useState('')
-  const [memberRole, setMemberRole] = useState('')
-  const [memberWT, setMemberWT] = useState<'shared' | 'worktree'>('shared')
-  const [memberPriv, setMemberPriv] = useState('full')
-
-  const storedDraft = useWorkbenchStore((s) => (selectedGroupId ? s.groupDrafts[selectedGroupId] : undefined))
+  const [hydratedGroupId, setHydratedGroupId] = useState<string>('')
   const [draft, setDraft] = useState('')
   const [replyToCode, setReplyToCode] = useState<string | null>(null)
-  const [mentionQuery, setMentionQuery] = useState<string | null>(null)
+  const [composerMode, setComposerMode] = useState<GroupComposerMode>('ask')
+  const [selectedTargets, setSelectedTargets] = useState<string[]>([])
   const [sending, setSending] = useState(false)
-  const loadedDraftGroupRef = useRef<string>('')
-
-  useEffect(() => {
-    if (!selectedGroupId) return
-    if (loadedDraftGroupRef.current === selectedGroupId) return
-    loadedDraftGroupRef.current = selectedGroupId
-    const next = useWorkbenchStore.getState().groupDrafts[selectedGroupId]
-    setDraft(next?.draft ?? '')
-    setReplyToCode(next?.replyToCode ?? null)
-  }, [selectedGroupId, storedDraft])
-
-  useEffect(() => {
-    if (!selectedGroupId || loadedDraftGroupRef.current !== selectedGroupId) return
-    if (!draft && !replyToCode) {
-      clearGroupDraft(selectedGroupId)
-    } else {
-      setGroupDraft(selectedGroupId, { draft, replyToCode })
-    }
-  }, [selectedGroupId, draft, replyToCode, setGroupDraft, clearGroupDraft])
-
+  const loadSeqRef = useRef(0)
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
-  // Keep synced when pane.groupId is updated externally (e.g. clicking sidebar group).
   useEffect(() => {
-    if (pane.groupId) {
-      setSelectedGroupId(pane.groupId)
+    if (!selectedGroupId) return
+    const next = useWorkbenchStore.getState().groupDrafts[selectedGroupId]
+    setDraft(next?.draft ?? '')
+    setReplyToCode(next?.replyToCode ?? null)
+    setComposerMode(next?.mode ?? 'ask')
+    setSelectedTargets(next?.targets ?? [])
+    setHydratedGroupId(selectedGroupId)
+  }, [selectedGroupId])
+
+  useEffect(() => {
+    if (!selectedGroupId || hydratedGroupId !== selectedGroupId) return
+    if (!draft && !replyToCode && composerMode === 'ask' && selectedTargets.length === 0) {
+      clearGroupDraft(selectedGroupId)
+    } else {
+      setGroupDraft(selectedGroupId, {
+        draft,
+        replyToCode,
+        mode: composerMode,
+        targets: selectedTargets,
+      })
     }
+  }, [selectedGroupId, hydratedGroupId, draft, replyToCode, composerMode, selectedTargets, setGroupDraft, clearGroupDraft])
+
+  useEffect(() => {
+    if (pane.groupId) setSelectedGroupId(pane.groupId)
   }, [pane.groupId])
 
   useEffect(() => {
@@ -196,7 +144,6 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     }
   }, [selectedGroupId, groupList])
 
-  // Consume @path:L1-L2 citations routed from FilesPane.
   useEffect(() => {
     if (pendingCitation && pendingCitation.targetKind === 'group') {
       setDraft((prev) => (prev ? `${prev} ${pendingCitation.text} ` : `${pendingCitation.text} `))
@@ -205,24 +152,29 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     }
   }, [pendingCitation, clearCitation])
 
-  const loadGroupState = useCallback(async (gId: string) => {
-    if (!activeProjectId || !gId) return
-    try {
-      const [showRes, histRes, decRes] = await Promise.all([
-        callRPC<GroupResponseDTO>(activeProjectId, 'mux.group', { op: 'group.show', group: gId }),
-        callRPC<GroupResponseDTO>(activeProjectId, 'mux.group', { op: 'group.history', group: gId, limit: 80 }),
-        callRPC<GroupResponseDTO>(activeProjectId, 'mux.group', { op: 'group.decisions', group: gId, limit: 30 }),
-      ])
-      setGroup(showRes.group || null)
-      setMembers(showRes.members || [])
-      setDispatches(showRes.dispatches || [])
-      setMessages(histRes.messages || [])
-      setHasMore(!!histRes.hasMore)
-      setDecisions(decRes.messages || [])
-    } catch {
-      // group may have been deleted
-    }
-  }, [activeProjectId])
+  const loadGroupState = useCallback(
+    async (gId: string) => {
+      if (!activeProjectId || !gId) return
+      const seq = ++loadSeqRef.current
+      try {
+        const [showRes, histRes, decRes] = await Promise.all([
+          callRPC<GroupResponseDTO>(activeProjectId, 'mux.group', { op: 'group.show', group: gId }),
+          callRPC<GroupResponseDTO>(activeProjectId, 'mux.group', { op: 'group.history', group: gId, limit: 80 }),
+          callRPC<GroupResponseDTO>(activeProjectId, 'mux.group', { op: 'group.decisions', group: gId, limit: 30 }),
+        ])
+        if (seq !== loadSeqRef.current) return
+        setGroup(showRes.group || null)
+        setMembers(showRes.members || [])
+        setDispatches(showRes.dispatches || [])
+        setMessages(histRes.messages || [])
+        setHasMore(Boolean(histRes.hasMore))
+        setDecisions(decRes.messages || [])
+      } catch {
+        // group may have been deleted
+      }
+    },
+    [activeProjectId],
+  )
 
   useEffect(() => {
     if (!selectedGroupId) return
@@ -232,7 +184,6 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     return () => window.clearTimeout(timer)
   }, [selectedGroupId, groupRevision, loadGroupState])
 
-  // Poll gently while dispatches are running so statuses feel live.
   useEffect(() => {
     if (!selectedGroupId || dispatches.length === 0) return
     const id = window.setInterval(() => {
@@ -240,6 +191,30 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     }, 2500)
     return () => window.clearInterval(id)
   }, [selectedGroupId, dispatches.length, loadGroupState])
+
+  const loadCandidates = useCallback(async () => {
+    if (!activeProjectId || !selectedGroupId) return
+    try {
+      const res = await callRPC<GroupResponseDTO>(activeProjectId, 'mux.group', {
+        op: 'group.candidates',
+        group: selectedGroupId,
+      })
+      setCandidates((res.candidates || []).filter((c) => !c.unavailable && !c.alreadyInGroup))
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to load candidates', 'danger')
+    }
+  }, [activeProjectId, selectedGroupId, toast])
+
+  const scrollToBottom = () => {
+    window.setTimeout(() => {
+      if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+    }, 60)
+  }
+
+  const copyText = (text: string, label?: string) => {
+    void navigator.clipboard?.writeText(text)
+    toast(label ? `Copied ${label}` : 'Copied', 'success')
+  }
 
   const loadOlder = async () => {
     if (!activeProjectId || !selectedGroupId || messages.length === 0) return
@@ -253,50 +228,9 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
       })
       const older = res.messages || []
       setMessages((prev) => [...older, ...prev])
-      setHasMore(!!res.hasMore)
+      setHasMore(Boolean(res.hasMore))
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to load history', 'danger')
-    }
-  }
-
-  const openAddMember = async () => {
-    if (!activeProjectId || !selectedGroupId) return
-    setAddingMember(true)
-    try {
-      const res = await callRPC<GroupResponseDTO>(activeProjectId, 'mux.group', {
-        op: 'group.candidates',
-        group: selectedGroupId,
-      })
-      const list = (res.candidates || []).filter((c) => !c.unavailable && !c.alreadyInGroup)
-      setCandidates(list)
-      setCandIdx(0)
-      setMemberAlias(list[0]?.suggestedAlias || '')
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed to load candidates', 'danger')
-    }
-  }
-
-  const submitAddMember = async () => {
-    const cand = candidates[candIdx]
-    if (!activeProjectId || !selectedGroupId || !cand) return
-    try {
-      await callRPC(activeProjectId, 'mux.group', {
-        op: 'group.add_member',
-        group: selectedGroupId,
-        agentId: cand.kind === 'running_pane' ? undefined : cand.agentId,
-        pane: cand.kind === 'running_pane' ? cand.paneUid : undefined,
-        alias: memberAlias.trim() || cand.suggestedAlias,
-        role: memberRole.trim() || undefined,
-        worktreeMode: cand.kind === 'running_pane' ? undefined : memberWT,
-        privilegeMode: cand.agentId === 'codex' && cand.kind !== 'running_pane' ? memberPriv : undefined,
-        autoSuffixAlias: true,
-      })
-      setAddingMember(false)
-      setMemberRole('')
-      await loadGroupState(selectedGroupId)
-      toast(`Added @${memberAlias.trim() || cand.suggestedAlias}`, 'success')
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed to add member', 'danger')
     }
   }
 
@@ -319,107 +253,163 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     }
   }
 
-  const pinDecision = async (text: string) => {
-    if (!activeProjectId || !selectedGroupId || !text.trim()) return
+  const pinDecision = async (text: string, roundCode?: string): Promise<boolean> => {
+    if (!activeProjectId || !selectedGroupId || !text.trim()) return false
     try {
       await callRPC(activeProjectId, 'mux.group', {
         op: 'group.decision',
         group: selectedGroupId,
+        round: roundCode || undefined,
         body: text.trim(),
       })
-      setDecisionInput('')
-      setShowDecisionInput(false)
       await loadGroupState(selectedGroupId)
       toast('Pinned decision', 'success')
+      return true
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to pin decision', 'danger')
+      return false
     }
   }
 
-  const runSlashOrSend = async (raw: string) => {
-    const text = raw.trim()
-    if (!activeProjectId || !selectedGroupId || !text) return
+  const stopDispatches = async (alias?: string) => {
+    if (!activeProjectId || !selectedGroupId) return
+    try {
+      await callRPC(activeProjectId, 'mux.group', {
+        op: 'group.stop',
+        group: selectedGroupId,
+        alias: alias || undefined,
+      })
+      await loadGroupState(selectedGroupId)
+      toast(alias ? `Stopped @${alias}` : 'Stopped active dispatches', 'info')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Stop failed', 'danger')
+    }
+  }
+
+  const compactMembers = async (alias?: string) => {
+    if (!activeProjectId || !selectedGroupId) return
+    try {
+      await callRPC(activeProjectId, 'mux.group', {
+        op: 'group.compact',
+        group: selectedGroupId,
+        alias: alias || undefined,
+      })
+      toast(alias ? `Compacted @${alias}` : 'Compacted member sessions', 'info')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Compact failed', 'danger')
+    }
+  }
+
+  const runComposerSubmit = async (opts: {
+    mode: GroupComposerMode
+    body: string
+    targets: string[]
+    chair?: string
+    anonymous?: boolean
+    summarizer?: string
+  }) => {
+    if (!activeProjectId || !selectedGroupId) return
     setSending(true)
     try {
-      if (text.startsWith('/decision ')) {
-        await pinDecision(text.slice('/decision '.length))
-      } else if (text === '/stop' || text.startsWith('/stop ')) {
-        const alias = text.slice('/stop'.length).trim().replace(/^@/, '')
-        await callRPC(activeProjectId, 'mux.group', { op: 'group.stop', group: selectedGroupId, alias: alias || undefined })
-        toast('Stopped active dispatches', 'info')
-      } else if (text === '/clear') {
-        await callRPC(activeProjectId, 'mux.group', { op: 'group.clear', group: selectedGroupId })
-        toast('Cleared group history & reset panes', 'info')
-      } else if (text === '/compact' || text.startsWith('/compact ')) {
-        const alias = text.slice('/compact'.length).trim().replace(/^@/, '')
-        await callRPC(activeProjectId, 'mux.group', { op: 'group.compact', group: selectedGroupId, alias: alias || undefined })
-        toast('Compacted member sessions', 'info')
-      } else if (text.startsWith('/discuss ')) {
+      if (opts.mode === 'ask' && opts.body.trim().startsWith('/')) {
+        const parsed = parseSlashShortcut(opts.body)
+        if (parsed.op === 'invalid') {
+          toast(parsed.error || 'Invalid command syntax', 'warning')
+          return
+        }
+        if (parsed.op === 'decision' && parsed.body) {
+          const ok = await pinDecision(parsed.body)
+          if (!ok) return
+        } else if (parsed.op === 'stop') {
+          await stopDispatches(parsed.alias)
+        } else if (parsed.op === 'clear') {
+          const cleared = await handleClearHistory()
+          if (!cleared) return
+        } else if (parsed.op === 'compact') {
+          await compactMembers(parsed.alias)
+        } else if (parsed.op === 'discuss' && parsed.body) {
+          await callRPC(activeProjectId, 'mux.group', {
+            op: 'group.send',
+            group: selectedGroupId,
+            body: parsed.body,
+            discuss: true,
+            replyTo: replyToCode || undefined,
+          })
+        } else if (parsed.op === 'critique') {
+          await callRPC(activeProjectId, 'mux.group', {
+            op: 'group.critique',
+            group: selectedGroupId,
+            targets: parsed.targets,
+          })
+        } else if (parsed.op === 'council' && parsed.body) {
+          await callRPC(activeProjectId, 'mux.group', {
+            op: 'group.council',
+            group: selectedGroupId,
+            reviewers: parsed.reviewers,
+            chair: parsed.chair,
+            body: parsed.body,
+          })
+        } else if (parsed.op === 'summarize') {
+          await callRPC(activeProjectId, 'mux.group', {
+            op: 'group.summarize',
+            group: selectedGroupId,
+            alias: parsed.alias,
+          })
+        } else if (parsed.body) {
+          await callRPC(activeProjectId, 'mux.group', {
+            op: 'group.send',
+            group: selectedGroupId,
+            body: parsed.body,
+            replyTo: replyToCode || undefined,
+          })
+        }
+      } else if (opts.mode === 'discuss') {
         await callRPC(activeProjectId, 'mux.group', {
           op: 'group.send',
           group: selectedGroupId,
-          body: text.slice('/discuss '.length).trim(),
+          body: opts.body.trim(),
           discuss: true,
           replyTo: replyToCode || undefined,
         })
-      } else if (text === '/critique' || text.startsWith('/critique ')) {
-        const rest = text.slice('/critique'.length).trim()
-        const targets = rest
-          .split(/\s+/)
-          .filter((t) => t.startsWith('@'))
-          .map((t) => t.slice(1))
-        await callRPC(activeProjectId, 'mux.group', {
-          op: 'group.critique',
-          group: selectedGroupId,
-          targets: targets.length > 0 ? targets : undefined,
-        })
-      } else if (text.startsWith('/council ')) {
-        const rest = text.slice('/council '.length).trim()
-        const chairMatch = rest.match(/--chair\s+@?(\S+)/)
-        const chair = chairMatch ? chairMatch[1] : ''
-        const cleaned = rest.replace(/--chair\s+@?\S+/, '').trim()
-        const tokens = cleaned.split(/\s+/)
-        const reviewers: string[] = []
-        let promptIdx = 0
-        for (let i = 0; i < tokens.length; i++) {
-          if (tokens[i].startsWith('@')) {
-            reviewers.push(tokens[i].slice(1))
-            promptIdx = i + 1
-          } else {
-            break
-          }
-        }
-        const body = tokens.slice(promptIdx).join(' ').trim() || cleaned
+      } else if (opts.mode === 'council') {
+        const reviewers = opts.targets.filter((t) => t !== 'all')
         await callRPC(activeProjectId, 'mux.group', {
           op: 'group.council',
           group: selectedGroupId,
           reviewers: reviewers.length > 0 ? reviewers : undefined,
-          chair: chair || undefined,
-          body,
+          chair: opts.chair || undefined,
+          anonymous: opts.anonymous ?? true,
+          body: opts.body.trim(),
         })
-      } else if (text.startsWith('/summarize ')) {
-        const alias = text.slice('/summarize '.length).trim().split(/\s+/)[0]?.replace(/^@/, '')
+      } else if (opts.mode === 'critique') {
+        const targets = opts.targets.filter((t) => t !== 'all')
+        await callRPC(activeProjectId, 'mux.group', {
+          op: 'group.critique',
+          group: selectedGroupId,
+          targets: targets.length > 0 ? targets : undefined,
+          anonymous: opts.anonymous ?? true,
+        })
+      } else if (opts.mode === 'summarize') {
         await callRPC(activeProjectId, 'mux.group', {
           op: 'group.summarize',
           group: selectedGroupId,
-          alias: alias || undefined,
+          alias: opts.summarizer || undefined,
         })
       } else {
+        const finalBody = prependMentionsIfNeeded(opts.body, opts.targets)
         await callRPC(activeProjectId, 'mux.group', {
           op: 'group.send',
           group: selectedGroupId,
-          body: text,
+          body: finalBody,
           replyTo: replyToCode || undefined,
         })
       }
+
       setDraft('')
       setReplyToCode(null)
       clearGroupDraft(selectedGroupId)
-      setMentionQuery(null)
       await loadGroupState(selectedGroupId)
-      window.setTimeout(() => {
-        if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-      }, 60)
+      scrollToBottom()
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Group command failed', 'danger')
     } finally {
@@ -427,223 +417,245 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
     }
   }
 
-  const rounds = useMemo(() => {
-    const map = new Map<number, GroupMessageDTO[]>()
-    for (const m of messages) {
-      const r = m.roundSeq || m.groupSeq
-      if (!map.has(r)) map.set(r, [])
-      map.get(r)!.push(m)
+  const handleSaveTopic = async () => {
+    setEditingTopic(false)
+    if (!activeProjectId || !selectedGroupId) return
+    const next = topicDraft.trim()
+    if (next === (group?.topic || '')) return
+    try {
+      await callRPC(activeProjectId, 'mux.group', {
+        op: 'group.topic',
+        group: selectedGroupId,
+        topic: next,
+      })
+      await Promise.all([refreshGroups(), loadGroupState(selectedGroupId)])
+      toast('Updated topic', 'success')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to update topic', 'danger')
     }
-    return Array.from(map.entries()).sort((a, b) => b[0] - a[0])
-  }, [messages])
+  }
 
-  useEffect(() => {
-    if (selectedRound === 0 && rounds.length > 0) {
-      setSelectedRound(rounds[0][0])
+  const handleUpdatePolicy = async (patch: Partial<GroupPolicyDTO>) => {
+    if (!activeProjectId || !selectedGroupId) return
+    try {
+      await callRPC(activeProjectId, 'mux.group', {
+        op: 'group.policy',
+        group: selectedGroupId,
+        policyPatch: patch,
+      })
+      await Promise.all([refreshGroups(), loadGroupState(selectedGroupId)])
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Policy update failed', 'danger')
     }
-  }, [rounds, selectedRound])
+  }
 
-  const activeRoundMsgs = useMemo(() => {
-    const found = rounds.find(([seq]) => seq === selectedRound)
-    return found ? found[1] : rounds[0]?.[1] || []
-  }, [rounds, selectedRound])
+  const handleClearHistory = async (): Promise<boolean> => {
+    if (!activeProjectId || !selectedGroupId) return false
+    const ok = await requestConfirm({
+      title: `Clear history in #${group?.name || 'group'}?`,
+      description: 'All messages will be cleared and member sessions will be reset.',
+      confirmLabel: 'Clear History',
+      tone: 'warning',
+    })
+    if (!ok) return false
+    try {
+      await callRPC(activeProjectId, 'mux.group', { op: 'group.clear', group: selectedGroupId })
+      await loadGroupState(selectedGroupId)
+      toast('Cleared group history & reset panes', 'info')
+      return true
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to clear history', 'danger')
+      return false
+    }
+  }
 
-  const mentionOptions = useMemo(() => {
-    if (mentionQuery === null) return []
-    const q = mentionQuery.toLowerCase()
-    const list = ['all', ...members.map((m) => m.alias)]
-    return list.filter((a) => a.toLowerCase().includes(q))
-  }, [mentionQuery, members])
+  const handleExportMarkdown = async () => {
+    if (!activeProjectId || !selectedGroupId) return
+    try {
+      const res = await callRPC<GroupResponseDTO>(activeProjectId, 'mux.group', {
+        op: 'group.export',
+        group: selectedGroupId,
+      })
+      const md = res.markdown || ''
+      if (!md) {
+        toast('Nothing to export', 'info')
+        return
+      }
+      if (!navigator.clipboard?.writeText) {
+        toast('Clipboard API unavailable', 'warning')
+        return
+      }
+      await navigator.clipboard.writeText(md)
+      toast('Exported group transcript to clipboard', 'success')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Export failed', 'danger')
+    }
+  }
+
+  const handleToggleArchive = async () => {
+    if (!activeProjectId || !selectedGroupId || !group) return
+    const op = group.archived ? 'group.unarchive' : 'group.archive'
+    try {
+      await callRPC(activeProjectId, 'mux.group', { op, group: selectedGroupId })
+      await Promise.all([refreshGroups(), loadGroupState(selectedGroupId)])
+      toast(group.archived ? 'Unarchived group' : 'Archived group', 'info')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Archive toggle failed', 'danger')
+    }
+  }
+
+  const handleDeleteGroup = async () => {
+    if (!activeProjectId || !selectedGroupId || !group) return
+    const ok = await requestConfirm({
+      title: `Delete group #${group.name}?`,
+      description: 'This permanently deletes the room history and stops active dispatches.',
+      confirmLabel: 'Delete Group',
+      tone: 'danger',
+    })
+    if (!ok) return
+    try {
+      const deletedId = selectedGroupId
+      await callRPC(activeProjectId, 'mux.group', { op: 'group.delete', group: deletedId })
+      clearGroupDraft(deletedId)
+      void callRPC(activeProjectId, 'gui.group.set_pane', { target: pane.uid, groupId: '' }).catch(() => {})
+      await refreshGroups()
+      setSelectedGroupId('')
+      setGroup(null)
+      setMembers([])
+      setMessages([])
+      setDecisions([])
+      setDispatches([])
+      toast(`Deleted #${group.name}`, 'info')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Delete failed', 'danger')
+    }
+  }
+
+  const handleContinueLoop = async () => {
+    if (!activeProjectId || !selectedGroupId) return
+    try {
+      await callRPC(activeProjectId, 'mux.group', {
+        op: 'group.continue',
+        group: selectedGroupId,
+        extraHops: 3,
+      })
+      await loadGroupState(selectedGroupId)
+      toast('Continued round (+3 hops)', 'success')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Continue failed', 'danger')
+    }
+  }
+
+  const switchGroup = (nextId: string) => {
+    setSelectedGroupId(nextId)
+    setSearchResults(null)
+    setSearchQuery('')
+    if (activeProjectId && nextId) {
+      void callRPC(activeProjectId, 'gui.group.set_pane', {
+        target: pane.uid,
+        groupId: nextId,
+      }).catch(() => {})
+    }
+  }
+
+  const toggleTargetChip = (alias: string) => {
+    setSelectedTargets((prev) => {
+      if (prev.includes(alias)) return prev.filter((t) => t !== alias)
+      return [...prev.filter((t) => t !== 'all'), alias]
+    })
+  }
 
   const visibleMessages = searchResults ?? messages
+  const rounds = useMemo(() => buildGroupRounds(visibleMessages, dispatches), [visibleMessages, dispatches])
+  const membersByAlias = useMemo(() => {
+    const map = new Map<string, GroupMemberDTO>()
+    for (const m of members) map.set(m.alias, m)
+    return map
+  }, [members])
+
+  const groupOptions: PopoverOption[] = useMemo(
+    () =>
+      groupList.map((g) => ({
+        value: g.id,
+        label: `#${g.name}`,
+        description: g.topic || g.policy?.dispatchMode || undefined,
+        badge: g.archived ? 'archived' : g.memberCount ? `${g.memberCount}` : undefined,
+      })),
+    [groupList],
+  )
 
   if (groupList.length === 0 && !selectedGroupId) {
     return (
-      <div className="w-full h-full flex items-center justify-center p-6" style={{ background: 'var(--bg)' }}>
-        <div
-          className="max-w-md w-full rounded-[var(--radius)] p-6 text-center flex flex-col items-center gap-3"
-          style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
-        >
-          <Users size={26} style={{ color: 'var(--accent)' }} />
-          <div className="text-[16px] font-semibold">Multi-Agent Groups & Council</div>
-          <p className="text-[12.5px]" style={{ color: 'var(--muted)' }}>
-            Collaborate with native Sheep, Claude Code, Codex, and Gemini CLI in parallel, sequential, or blind /council reviews.
-          </p>
-          <button
-            type="button"
-            onClick={() => setNewGroupModalOpen(true)}
-            className="h-8 px-4 rounded-[var(--radius-sm)] text-[12.5px] font-semibold inline-flex items-center gap-1.5"
-            style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
-          >
-            <Plus size={14} />
-            <span>Create Group</span>
-          </button>
-        </div>
+      <div className="w-full h-full flex items-center justify-center p-6" style={{ background: 'var(--surface)' }}>
+        <EmptyState
+          icon={<Users size={24} />}
+          title="Multi-Agent Groups & Council"
+          description="Orchestrate native Sheep, Claude Code, Codex, and Gemini CLI in parallel rounds, peer critiques, or blind council reviews."
+          actions={[
+            {
+              label: 'Create Group',
+              icon: <Plus size={14} />,
+              onClick: () => setNewGroupModalOpen(true),
+            },
+          ]}
+        />
       </div>
     )
   }
 
-  return (
-    <div className="flex flex-col w-full h-full min-w-0 min-h-0" style={{ background: 'transparent' }}>
-      {/* Sub-toolbar */}
-      <div
-        className="h-9 px-2.5 flex items-center justify-between gap-2 shrink-0 select-none overflow-x-auto"
-        style={{ background: 'var(--raised)', borderBottom: '1px solid var(--border)' }}
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          <div className="relative inline-flex items-center">
-            <select
-              value={selectedGroupId}
-              onChange={(e) => {
-                const nextId = e.target.value
-                setSelectedGroupId(nextId)
-                setSelectedRound(0)
-                setSearchResults(null)
-                if (activeProjectId && nextId) {
-                  void callRPC(activeProjectId, 'gui.group.set_pane', {
-                    target: pane.uid,
-                    groupId: nextId,
-                  }).catch(() => { /* ignore */ })
-                }
-              }}
-              className="appearance-none h-6 pl-2 pr-6 rounded-[7px] text-[11.5px] font-semibold font-mono-code outline-none max-w-[175px] cursor-pointer"
-              style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
-            >
-              {groupList.map((g) => (
-                <option key={g.id} value={g.id}>
-                  #{g.name}{g.archived ? ' (archived)' : ''}
-                </option>
-              ))}
-            </select>
-            <ChevronDown
-              size={11}
-              className="pointer-events-none absolute right-1.5 opacity-65"
-              style={{ color: 'var(--muted)' }}
-            />
+  const loopGuard = group?.loopGuard
+
+  const centerEl = (
+    <div className="flex-1 min-w-0 flex flex-col min-h-0 h-full" style={{ background: 'var(--surface)' }}>
+      {/* LoopGuard Paused Banner */}
+      {loopGuard?.paused && (
+        <div
+          data-testid="loop-guard-banner"
+          className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 text-[11.5px]"
+          style={{
+            background: 'color-mix(in srgb, var(--warning) 14%, var(--surface))',
+            borderBottom: '1px solid color-mix(in srgb, var(--warning) 45%, var(--border))',
+            color: 'var(--warning)',
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <PauseCircle size={14} className="shrink-0" />
+            <span className="font-semibold">Loop Guard Paused</span>
+            <span className="truncate opacity-90" style={{ color: 'var(--fg)' }}>
+              {loopGuard.pauseReason || `Reached ${loopGuard.consecutiveHops} consecutive agent hops`}
+              {loopGuard.pending?.length
+                ? ` · Pending: ${loopGuard.pending.flatMap((p) => p.targetAliases || []).map((a) => `@${a}`).join(', ')}`
+                : ''}
+            </span>
           </div>
-
-          <button
-            type="button"
-            onClick={() => setNewGroupModalOpen(true)}
-            title="New Group"
-            className="h-6 w-6 flex items-center justify-center rounded hover:bg-[var(--raised)]"
-            style={{ color: 'var(--muted)' }}
-          >
-            <Plus size={13} />
-          </button>
-
-          {group && (
-            <select
-              value={group.policy?.dispatchMode || 'parallel'}
-              onChange={(e) => {
-                void callRPC(activeProjectId, 'mux.group', {
-                  op: 'group.policy',
-                  group: selectedGroupId,
-                  policyPatch: { dispatchMode: e.target.value },
-                })
-                  .then(() => loadGroupState(selectedGroupId))
-                  .catch((err) => toast(err instanceof Error ? err.message : 'Policy update failed', 'danger'))
-              }}
-              className="h-6 px-1.5 rounded text-[10.5px] font-medium outline-none"
-              style={{ background: 'var(--bg)', color: 'var(--accent)', border: '1px solid var(--border)' }}
-              title="Default Dispatch Mode"
-            >
-              <option value="parallel">parallel</option>
-              <option value="sequential">sequential</option>
-              <option value="independent">independent</option>
-            </select>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0">
-          <div className="flex items-center p-0.5 rounded" style={{ background: 'var(--bg)' }}>
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setView('timeline')}
-              className="h-5 px-2 rounded text-[10.5px] inline-flex items-center gap-1"
-              style={{
-                background: view === 'timeline' ? 'var(--raised)' : 'transparent',
-                color: view === 'timeline' ? 'var(--fg)' : 'var(--muted)',
-              }}
+              onClick={() => void handleContinueLoop()}
+              className="h-6 px-2.5 rounded-full text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+              style={{ background: 'var(--warning)', color: 'var(--on-warning)' }}
             >
-              <MessageSquare size={10} />
-              <span>Timeline</span>
+              <Play size={10} />
+              <span>Continue (+3 hops)</span>
             </button>
             <button
               type="button"
-              onClick={() => setView('compare')}
-              className="h-5 px-2 rounded text-[10.5px] inline-flex items-center gap-1"
-              style={{
-                background: view === 'compare' ? 'var(--raised)' : 'transparent',
-                color: view === 'compare' ? 'var(--fg)' : 'var(--muted)',
-              }}
+              onClick={() => void stopDispatches()}
+              className="h-6 px-2 rounded-full text-[10.5px] font-semibold cursor-pointer"
+              style={{ background: 'var(--bg)', color: 'var(--danger)', border: '1px solid var(--border)' }}
             >
-              <Columns2 size={10} />
-              <span>Compare Round</span>
+              Stop
             </button>
           </div>
-
-          {dispatches.length > 0 && (
-            <button
-              type="button"
-              onClick={() => void runSlashOrSend('/stop')}
-              className="h-6 px-2 rounded text-[10.5px] font-semibold inline-flex items-center gap-1"
-              style={{ background: 'color-mix(in srgb, var(--danger) 20%, transparent)', color: 'var(--danger)' }}
-            >
-              <Square size={9} />
-              <span>Stop ({dispatches.length})</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => {
-              setSearchOpen((v) => !v)
-              if (searchOpen) setSearchResults(null)
-            }}
-            title="Search Group"
-            className="h-6 w-6 flex items-center justify-center rounded hover:bg-[var(--raised)]"
-            style={{ color: searchOpen ? 'var(--accent)' : 'var(--muted)' }}
-          >
-            <Search size={12} />
-          </button>
-
-          {group && (
-            <button
-              type="button"
-              onClick={() => {
-                const op = group.archived ? 'group.unarchive' : 'group.archive'
-                void callRPC(activeProjectId, 'mux.group', { op, group: selectedGroupId })
-                  .then(() => Promise.all([refreshGroups(), loadGroupState(selectedGroupId)]))
-                  .catch((err) => toast(err instanceof Error ? err.message : 'Archive toggle failed', 'danger'))
-              }}
-              title={group.archived ? 'Unarchive Group' : 'Archive Group'}
-              className="h-6 w-6 flex items-center justify-center rounded hover:bg-[var(--raised)]"
-              style={{ color: 'var(--muted)' }}
-            >
-              <Archive size={12} />
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setMembersOpen((v) => !v)}
-            title="Toggle Members Rail"
-            className="h-6 px-1.5 rounded inline-flex items-center gap-1 text-[10.5px] hover:bg-[var(--raised)]"
-            style={{ color: membersOpen ? 'var(--accent)' : 'var(--muted)' }}
-          >
-            <Users size={12} />
-            <span>{members.length}</span>
-          </button>
         </div>
-      </div>
+      )}
 
       {/* Search bar */}
       {searchOpen && (
         <form
           onSubmit={handleSearch}
-          className="px-2.5 py-1.5 flex items-center gap-1.5 shrink-0"
-          style={{ background: 'var(--surface)', borderBottom: '1px solid var(--border)' }}
+          className="px-3 py-1.5 flex items-center gap-1.5 shrink-0"
+          style={{ background: 'var(--raised)', borderBottom: '1px solid var(--border)' }}
         >
           <Search size={12} style={{ color: 'var(--muted)' }} />
           <input
@@ -654,14 +666,21 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
             className="flex-1 bg-transparent outline-none text-[12px]"
             style={{ color: 'var(--fg)' }}
           />
-          <button type="submit" className="h-6 px-2 rounded text-[11px]" style={{ background: 'var(--raised)' }}>
+          <button
+            type="submit"
+            className="h-6 px-2.5 rounded-[6px] text-[11px] font-medium cursor-pointer"
+            style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+          >
             Find
           </button>
           {searchResults !== null && (
             <button
               type="button"
-              onClick={() => { setSearchResults(null); setSearchQuery('') }}
-              className="text-[11px]"
+              onClick={() => {
+                setSearchResults(null)
+                setSearchQuery('')
+              }}
+              className="text-[11px] px-1 cursor-pointer"
               style={{ color: 'var(--muted)' }}
             >
               Clear
@@ -670,669 +689,364 @@ export const GroupPane: React.FC<{ pane: GUIPaneInfo }> = ({ pane }) => {
         </form>
       )}
 
-      {/* Pinned Decisions Strip */}
-      <div
-        className="px-3 py-1.5 shrink-0"
-        style={{
-          background: 'color-mix(in srgb, var(--accent) 8%, var(--surface))',
-          borderBottom: '1px solid var(--border)',
-        }}
-      >
-        <div className="flex items-center justify-between gap-2">
+      {/* Rounds Stream */}
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 flex flex-col gap-3">
+        {hasMore && !searchResults && (
           <button
             type="button"
-            onClick={() => setDecisionsOpen((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-[11px] font-semibold"
-            style={{ color: 'var(--accent)' }}
+            onClick={() => void loadOlder()}
+            className="mx-auto px-3 py-1 rounded-full text-[11px] hover:bg-[var(--raised)] cursor-pointer"
+            style={{ background: 'var(--bg)', color: 'var(--muted)', border: '1px solid var(--border)' }}
           >
-            <Pin size={11} />
-            <span>Pinned Decisions ({decisions.length})</span>
+            Load earlier messages
           </button>
-          <button
-            type="button"
-            onClick={() => setShowDecisionInput((v) => !v)}
-            className="text-[10.5px] hover:underline"
-            style={{ color: 'var(--muted)' }}
-          >
-            + Pin
-          </button>
-        </div>
-        {decisionsOpen && decisions.length > 0 && (
-          <div className="mt-1 flex flex-col gap-0.5 max-h-24 overflow-y-auto">
-            {decisions.map((d) => (
-              <div key={d.seq} className="text-[11.5px] flex items-start gap-1.5">
-                <span className="font-mono-code text-[10px] opacity-70" style={{ color: 'var(--accent)' }}>
-                  #{d.code}
-                </span>
-                <span className="truncate">{d.body}</span>
-              </div>
-            ))}
-          </div>
         )}
-        {showDecisionInput && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              void pinDecision(decisionInput)
-            }}
-            className="mt-1.5 flex gap-1.5"
-          >
-            <input
-              autoFocus
-              value={decisionInput}
-              onChange={(e) => setDecisionInput(e.target.value)}
-              placeholder="Authoritative human decision..."
-              className="flex-1 h-7 px-2 rounded text-[11.5px] outline-none"
-              style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+
+        {rounds.length === 0 ? (
+          <div className="m-auto w-full max-w-md">
+            <EmptyState
+              icon={members.length === 0 ? <UserPlus size={20} /> : <Users size={20} />}
+              title={searchResults !== null ? 'No matching messages' : members.length === 0 ? 'Add agents to start collaborating' : `Ready in #${group?.name || 'group'}`}
+              description={
+                searchResults !== null
+                  ? 'Try another search term or clear the filter.'
+                  : members.length === 0
+                    ? 'Add native Sheep or running CLI panes from the Members inspector on the right.'
+                    : 'Choose Ask, Discuss, or Council below and pick member target chips to kick off Round 1.'
+              }
+              actions={
+                searchResults !== null
+                  ? [{ label: 'Clear Search', variant: 'secondary', onClick: () => { setSearchResults(null); setSearchQuery('') } }]
+                  : members.length === 0
+                    ? [{ label: 'Open Members', icon: <UserPlus size={13} />, onClick: () => { setInspectorOpen(true); setInspectorTab('members') } }]
+                    : [
+                        { label: 'Start Blind Council', onClick: () => { setComposerMode('council'); textareaRef.current?.focus() } },
+                        { label: 'Open Discussion', variant: 'secondary', onClick: () => { setComposerMode('discuss'); textareaRef.current?.focus() } },
+                      ]
+              }
             />
-            <button
-              type="submit"
-              className="h-7 px-2.5 rounded text-[11px] font-semibold"
-              style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
-            >
-              Pin
-            </button>
-          </form>
+          </div>
+        ) : (
+          rounds.map((round) => (
+            <GroupRoundCard
+              key={round.roundSeq}
+              round={round}
+              globalLayout={globalLayout}
+              membersByAlias={membersByAlias}
+              onOpenFile={(path, line) => void openFileInPane(path, line)}
+              onReply={(code) => {
+                setReplyToCode(code)
+                textareaRef.current?.focus()
+              }}
+              onPinDecision={(text, roundCode) => void pinDecision(text, roundCode)}
+              onCritiqueRound={(roundCode) => {
+                if (!activeProjectId || !selectedGroupId) return
+                void callRPC(activeProjectId, 'mux.group', {
+                  op: 'group.critique',
+                  group: selectedGroupId,
+                  round: roundCode,
+                  anonymous: true,
+                })
+                  .then(() => loadGroupState(selectedGroupId))
+                  .catch((err) => toast(err instanceof Error ? err.message : 'Critique failed', 'danger'))
+              }}
+              onSummarizeRound={(roundCode) => {
+                if (!activeProjectId || !selectedGroupId) return
+                void callRPC(activeProjectId, 'mux.group', {
+                  op: 'group.summarize',
+                  group: selectedGroupId,
+                  round: roundCode,
+                })
+                  .then(() => loadGroupState(selectedGroupId))
+                  .catch((err) => toast(err instanceof Error ? err.message : 'Summarize failed', 'danger'))
+              }}
+              onStopMember={(alias) => void stopDispatches(alias)}
+              onJumpMember={(member) => {
+                if (member.paneUid) void focusPane(member.paneUid)
+              }}
+              onOpenApprovals={() => setPermissionDrawerOpen(true)}
+              onCopy={copyText}
+              onContextMenu={openContextMenu}
+            />
+          ))
         )}
       </div>
 
-      {/* Active dispatches banner */}
-      {dispatches.length > 0 && (
-        <div
-          className="px-3 py-1 flex items-center gap-2 text-[11px] overflow-x-auto shrink-0"
-          style={{ background: 'var(--bg)', borderBottom: '1px solid var(--border)', color: 'var(--muted)' }}
-        >
-          <Loader2 size={11} className="animate-spin shrink-0" style={{ color: 'var(--success)' }} />
-          {dispatches.map((d) => (
-            <span
-              key={d.id}
-              className="px-1.5 py-0.5 rounded font-mono-code shrink-0"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
-            >
-              @{d.memberAlias} · {d.status}
-            </span>
-          ))}
-        </div>
-      )}
+      {/* Visual Intent Composer */}
+      <GroupComposer
+        projectId={activeProjectId}
+        workspaceId={pane.workspaceId}
+        members={members}
+        requireMention={Boolean(group?.policy?.requireMention)}
+        mode={composerMode}
+        onChangeMode={setComposerMode}
+        selectedTargets={selectedTargets}
+        onChangeTargets={setSelectedTargets}
+        draft={draft}
+        setDraft={setDraft}
+        replyToCode={replyToCode}
+        onClearReply={() => setReplyToCode(null)}
+        sending={sending}
+        textareaRef={textareaRef}
+        onSubmit={runComposerSubmit}
+      />
+    </div>
+  )
 
-      {/* Center + Right Members Rail */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        {(() => {
-          const centerEl = (
-            <div className="flex-1 min-w-0 flex flex-col min-h-0 h-full" style={{ background: 'var(--surface)' }}>
-          {view === 'timeline' ? (
-            <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 flex flex-col gap-2.5">
-              {hasMore && !searchResults && (
-                <button
-                  type="button"
-                  onClick={() => void loadOlder()}
-                  className="mx-auto px-3 py-1 rounded-full text-[11px] hover:bg-[var(--raised)]"
-                  style={{ background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}
-                >
-                  Load earlier messages
-                </button>
-              )}
-              {visibleMessages.length === 0 ? (
-                <div className="m-auto text-center text-[12.5px] max-w-sm" style={{ color: 'var(--muted)' }}>
-                  No messages yet. Mention <code className="font-mono-code">@alias</code> or try <code className="font-mono-code">/council</code> to start a multi-agent discussion.
-                </div>
-              ) : (
-                visibleMessages.map((m) => {
-                  const isHuman = m.senderType === 'human'
-                  const isDecision = m.intent === 'decision'
-                  return (
-                    <div
-                      key={m.seq}
-                      onContextMenu={(e) => {
-                        e.preventDefault()
-                        e.stopPropagation()
-                        openContextMenu(e.clientX, e.clientY, [
-                          { type: 'header', label: `@${m.senderAlias} #${m.code}` },
-                          {
-                            id: 'gm-reply',
-                            label: 'Reply to Message',
-                            icon: <MessageSquare size={13} />,
-                            onSelect: () => {
-                              setReplyToCode(m.code)
-                              textareaRef.current?.focus()
-                            },
-                          },
-                          {
-                            id: 'gm-compare',
-                            label: 'Compare Round',
-                            icon: <Columns2 size={13} />,
-                            onSelect: () => {
-                              setSelectedRound(m.roundSeq || m.groupSeq)
-                              setView('compare')
-                            },
-                          },
-                          {
-                            id: 'gm-pin',
-                            label: 'Pin as Decision',
-                            icon: <Pin size={13} />,
-                            onSelect: () => void pinDecision(m.body.slice(0, 300)),
-                          },
-                          { type: 'separator' },
-                          {
-                            id: 'gm-copy',
-                            label: 'Copy Markdown',
-                            icon: <Copy size={13} />,
-                            onSelect: () => {
-                              void navigator.clipboard?.writeText(m.body)
-                              toast('Copied message', 'success')
-                            },
-                          },
-                        ])
-                      }}
-                      className="group rounded-[var(--radius)] p-2.5 flex flex-col gap-1"
-                      style={{
-                        background: isDecision
-                          ? 'color-mix(in srgb, var(--accent) 12%, var(--surface))'
-                          : isHuman
-                            ? 'color-mix(in srgb, var(--selection) 65%, var(--bg))'
-                            : 'var(--surface)',
-                        border: `1px solid ${isDecision ? 'var(--accent)' : 'var(--border)'}`,
-                      }}
-                    >
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className="w-5 h-5 rounded-[6px] text-[10px] font-bold flex items-center justify-center shrink-0 uppercase text-white"
-                            style={{ background: isHuman ? 'var(--accent)' : avatarColor(m.senderAlias || 'a') }}
-                          >
-                            {(m.senderAlias || '?').slice(0, 1)}
-                          </span>
-                          <span
-                            className="font-semibold font-mono-code"
-                            style={{ color: isHuman ? 'var(--accent)' : isDecision ? 'var(--warning)' : 'var(--fg)' }}
-                          >
-                            @{m.senderAlias}
-                          </span>
-                          <span className="font-mono-code opacity-60">#{m.code}</span>
-                          {m.intent && (
-                            <span
-                              className="px-1.5 rounded text-[9.5px] uppercase font-semibold"
-                              style={{ background: 'var(--raised)', color: 'var(--info)' }}
-                            >
-                              {m.intent}
-                            </span>
-                          )}
-                          {m.replyToCode && (
-                            <span className="opacity-65 font-mono-code">↳ #{m.replyToCode}</span>
-                          )}
-                        </div>
-                        <div className="opacity-0 group-hover:opacity-100 flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReplyToCode(m.code)
-                              textareaRef.current?.focus()
-                            }}
-                            className="px-1.5 py-0.5 rounded text-[10px] hover:bg-[var(--raised)]"
-                            style={{ color: 'var(--muted)' }}
-                          >
-                            Reply
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedRound(m.roundSeq || m.groupSeq)
-                              setView('compare')
-                            }}
-                            className="px-1.5 py-0.5 rounded text-[10px] hover:bg-[var(--raised)]"
-                            style={{ color: 'var(--accent)' }}
-                          >
-                            Compare
-                          </button>
-                        </div>
-                      </div>
+  const inspectorEl = (
+    <GroupInspector
+      group={group}
+      tab={inspectorTab}
+      onChangeTab={setInspectorTab}
+      members={members}
+      decisions={decisions}
+      candidates={candidates}
+      selectedTargets={selectedTargets}
+      onToggleTarget={toggleTargetChip}
+      onLoadCandidates={loadCandidates}
+      onAddMember={async ({ cand, alias, role, worktreeMode, privilegeMode }) => {
+        if (!activeProjectId || !selectedGroupId) return false
+        try {
+          await callRPC(activeProjectId, 'mux.group', {
+            op: 'group.add_member',
+            group: selectedGroupId,
+            agentId: cand.kind === 'running_pane' ? undefined : cand.agentId,
+            pane: cand.kind === 'running_pane' ? cand.paneUid : undefined,
+            alias,
+            role: role || undefined,
+            worktreeMode: cand.kind === 'running_pane' ? undefined : worktreeMode,
+            privilegeMode: cand.agentId === 'codex' && cand.kind !== 'running_pane' ? privilegeMode : undefined,
+            autoSuffixAlias: true,
+          })
+          await loadGroupState(selectedGroupId)
+          toast(`Added @${alias}`, 'success')
+          return true
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Failed to add member', 'danger')
+          return false
+        }
+      }}
+      onUpdateMember={async (req) => {
+        if (!activeProjectId || !selectedGroupId) return false
+        try {
+          await callRPC(activeProjectId, 'mux.group', {
+            op: 'group.update_member',
+            group: selectedGroupId,
+            ...req,
+          })
+          await loadGroupState(selectedGroupId)
+          toast(`Updated @${req.newAlias || req.alias}`, 'success')
+          return true
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Failed to update member', 'danger')
+          return false
+        }
+      }}
+      onRemoveMember={(alias) => {
+        void requestConfirm({
+          title: `Remove @${alias} from group?`,
+          confirmLabel: 'Remove',
+          tone: 'danger',
+        }).then((ok) => {
+          if (!ok || !activeProjectId || !selectedGroupId) return
+          void callRPC(activeProjectId, 'mux.group', {
+            op: 'group.remove_member',
+            group: selectedGroupId,
+            alias,
+          })
+            .then(() => loadGroupState(selectedGroupId))
+            .catch((err) => toast(err instanceof Error ? err.message : 'Remove failed', 'danger'))
+        })
+      }}
+      onReopenMember={(alias) => {
+        if (!activeProjectId || !selectedGroupId) return
+        void callRPC(activeProjectId, 'mux.group', {
+          op: 'group.reopen_member',
+          group: selectedGroupId,
+          alias,
+        })
+          .then(() => loadGroupState(selectedGroupId))
+          .catch((err) => toast(err instanceof Error ? err.message : 'Reopen failed', 'danger'))
+      }}
+      onJumpMember={(member) => {
+        if (member.paneUid) void focusPane(member.paneUid)
+      }}
+      onStopMember={(alias) => void stopDispatches(alias)}
+      onCompactMember={(alias) => void compactMembers(alias)}
+      onPinDecision={(body) => pinDecision(body)}
+      onUpdatePolicy={handleUpdatePolicy}
+      onExportMarkdown={handleExportMarkdown}
+      onClearHistory={async () => {
+        await handleClearHistory()
+      }}
+      onToggleArchive={handleToggleArchive}
+      onDeleteGroup={handleDeleteGroup}
+      onCopy={copyText}
+      onContextMenu={openContextMenu}
+    />
+  )
 
-                      {(m.attachments || []).length > 0 && (
-                        <div className="flex flex-wrap gap-1 pt-0.5">
-                          {(m.attachments || []).map((att, idx) => (
-                            <button
-                              key={idx}
-                              type="button"
-                              onClick={() => void openFileInPane(att.path, att.startLine)}
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono-code text-[10.5px] hover:underline"
-                              style={{ background: 'var(--bg)', color: 'var(--info)', border: '1px solid var(--border)' }}
-                            >
-                              <FileCode2 size={10} />
-                              <span>
-                                @{att.path}
-                                {att.startLine ? `:L${att.startLine}${att.endLine && att.endLine > att.startLine ? `-L${att.endLine}` : ''}` : ''}
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
+  return (
+    <div className="flex flex-col w-full h-full min-w-0 min-h-0" style={{ background: 'transparent' }}>
+      {/* Studio Room Header */}
+      <div
+        className="h-10 px-2.5 flex items-center justify-between gap-2 shrink-0 select-none"
+        style={{ background: 'var(--raised)', borderBottom: '1px solid var(--border)' }}
+      >
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <PopoverSelect
+            value={selectedGroupId}
+            options={groupOptions}
+            onChange={switchGroup}
+            compact
+            maxWidth={180}
+            ariaLabel="Switch group"
+            placeholder="Select group"
+            icon={<Users size={11.5} style={{ color: 'var(--accent)' }} />}
+          />
 
-                      <div className="dodo-md">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownLinkComponents}>{m.body}</ReactMarkdown>
-                      </div>
-                    </div>
-                  )
-                })
-              )}
-            </div>
-          ) : (
-            /* Compare Round (Side-by-Side Council / Critique View) */
-            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-              <div
-                className="px-3 py-1.5 flex items-center gap-2 shrink-0"
-                style={{ background: 'var(--bg)', borderBottom: '1px solid var(--border)' }}
-              >
-                <span className="text-[11px] font-medium" style={{ color: 'var(--muted)' }}>Round:</span>
-                <select
-                  value={selectedRound}
-                  onChange={(e) => setSelectedRound(Number(e.target.value))}
-                  className="h-6 px-2 rounded text-[11px] font-mono-code outline-none"
-                  style={{ background: 'var(--surface)', color: 'var(--fg)', border: '1px solid var(--border)' }}
-                >
-                  {rounds.map(([seq, msgs]) => (
-                    <option key={seq} value={seq}>
-                      Round #{msgs[0]?.code || seq} ({msgs.length} msgs)
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex-1 min-h-0 overflow-auto p-3 flex flex-col gap-3">
-                {activeRoundMsgs.length === 0 ? (
-                  <div className="text-[12.5px] p-4" style={{ color: 'var(--muted)' }}>No rounds yet.</div>
-                ) : (
-                  <>
-                    {/* Root prompt */}
-                    {activeRoundMsgs.filter((m) => m.senderType === 'human').map((m) => (
-                      <div
-                        key={m.seq}
-                        className="p-3 rounded-[var(--radius)]"
-                        style={{ background: 'var(--selection)', border: '1px solid var(--accent)' }}
-                      >
-                        <div className="text-[10.5px] font-mono-code font-semibold mb-1" style={{ color: 'var(--accent)' }}>
-                          Prompt · @{m.senderAlias} #{m.code}
-                        </div>
-                        <div className="dodo-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownLinkComponents}>{m.body}</ReactMarkdown></div>
-                      </div>
-                    ))}
-                    {/* Side-by-side agent responses */}
-                    <div
-                      className="grid gap-2.5"
-                      style={{
-                        gridTemplateColumns: `repeat(${Math.min(3, Math.max(1, activeRoundMsgs.filter((m) => m.senderType === 'agent').length))}, minmax(220px, 1fr))`,
-                      }}
-                    >
-                      {activeRoundMsgs
-                        .filter((m) => m.senderType === 'agent')
-                        .map((m) => (
-                          <div
-                            key={m.seq}
-                            className="p-3 rounded-[var(--radius)] flex flex-col gap-1.5 min-w-0"
-                            style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
-                          >
-                            <div className="flex items-center justify-between gap-2 pb-1.5" style={{ borderBottom: '1px solid var(--border)' }}>
-                              <span className="font-mono-code font-semibold text-[12px]" style={{ color: 'var(--success)' }}>
-                                @{m.senderAlias}
-                              </span>
-                              <span className="text-[10px] font-mono-code" style={{ color: 'var(--muted)' }}>
-                                #{m.code}{m.intent ? ` · ${m.intent}` : ''}
-                              </span>
-                            </div>
-                            <div className="dodo-md overflow-x-auto">
-                              <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownLinkComponents}>{m.body}</ReactMarkdown>
-                            </div>
-                          </div>
-                        ))}
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Composer */}
-          <div
-            className="px-3 py-2 shrink-0 relative"
-            style={{ background: 'var(--surface)', borderTop: '1px solid var(--border)' }}
+          <button
+            type="button"
+            onClick={() => setNewGroupModalOpen(true)}
+            title="New Group"
+            className="h-6 w-6 flex items-center justify-center rounded-[6px] hover:bg-[var(--selection)] shrink-0 cursor-pointer"
+            style={{ color: 'var(--muted)' }}
           >
-            {/* Quick Slash Pills */}
-            <div className="flex items-center gap-1 pb-1.5 overflow-x-auto text-[10.5px] font-mono-code">
-              {['/discuss ', '/council ', '/critique', '/summarize ', '/decision ', '/compact', '/clear'].map((cmd) => (
-                <button
-                  key={cmd}
-                  type="button"
-                  onClick={() => {
-                    setDraft((prev) => (prev ? `${prev} ${cmd}` : cmd))
-                    textareaRef.current?.focus()
-                  }}
-                  className="px-1.5 py-0.5 rounded shrink-0 hover:bg-[var(--selection)]"
-                  style={{ background: 'var(--bg)', color: 'var(--muted)', border: '1px solid var(--border)' }}
-                >
-                  {cmd.trim()}
-                </button>
-              ))}
-              {replyToCode && (
-                <span className="ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded" style={{ background: 'var(--selection)', color: 'var(--accent)' }}>
-                  Replying #{replyToCode}
-                  <button type="button" onClick={() => setReplyToCode(null)}><X size={10} /></button>
-                </span>
-              )}
-            </div>
+            <Plus size={13} />
+          </button>
 
-            {/* @mention autocomplete */}
-            {mentionOptions.length > 0 && (
-              <div
-                className="absolute bottom-full left-3 mb-1 w-48 rounded-[var(--radius-sm)] shadow-2xl p-1 z-30"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
-              >
-                {mentionOptions.map((alias) => (
-                  <button
-                    key={alias}
-                    type="button"
-                    onClick={() => {
-                      setDraft((prev) => prev.replace(/@[a-zA-Z0-9_-]*$/, `@${alias} `))
-                      setMentionQuery(null)
-                      textareaRef.current?.focus()
-                    }}
-                    className="w-full text-left px-2 py-1 rounded text-[11.5px] font-mono-code hover:bg-[var(--selection)]"
-                  >
-                    @{alias}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <div className="dodo-glass-composer p-2 flex items-end gap-2">
-              <textarea
-                ref={textareaRef}
-                value={draft}
-                onChange={(e) => {
-                  const val = e.target.value
-                  setDraft(val)
-                  const m = val.match(/@([a-zA-Z0-9_-]*)$/)
-                  setMentionQuery(m ? m[1] : null)
-                }}
+          {group && (
+            editingTopic ? (
+              <input
+                autoFocus
+                value={topicDraft}
+                onChange={(e) => setTopicDraft(e.target.value)}
                 onKeyDown={(e) => {
                   if (isIMEComposing(e)) return
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter') void handleSaveTopic()
+                  else if (e.key === 'Escape') {
                     e.preventDefault()
-                    void runSlashOrSend(draft)
-                  } else if (e.key === 'Escape') {
                     e.stopPropagation()
-                    setMentionQuery(null)
+                    setEditingTopic(false)
                   }
                 }}
-                rows={2}
-                placeholder="Message group (@alias, @file:L1-L2, or /council @a @b --chair @c ...)"
-                className="flex-1 bg-transparent outline-none resize-none text-[var(--ui-fs)]"
-                style={{ color: 'var(--fg)' }}
+                onBlur={() => void handleSaveTopic()}
+                placeholder="Room topic..."
+                className="h-6 flex-1 min-w-[80px] max-w-[260px] px-2 rounded text-[11.5px] outline-none"
+                style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--accent)' }}
               />
+            ) : (
               <button
                 type="button"
-                disabled={sending || !draft.trim()}
-                onClick={() => void runSlashOrSend(draft)}
-                className="h-7 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
-              >
-                <Send size={12} />
-                <span>Send</span>
-              </button>
-            </div>
-          </div>
-        </div>
-          )
-          const railEl = (
-            <aside
-              className="h-full flex flex-col min-h-0 p-2 gap-1.5 overflow-y-auto"
-              style={{ background: 'color-mix(in srgb, var(--raised) 55%, var(--surface))' }}
-            >
-            <div className="flex items-center justify-between px-1">
-              <span className="text-[10.5px] uppercase tracking-wider font-semibold" style={{ color: 'var(--muted)' }}>
-                Members ({members.length})
-              </span>
-              <button
-                type="button"
-                onClick={() => void openAddMember()}
-                className="h-6 px-1.5 rounded text-[10.5px] inline-flex items-center gap-1 hover:bg-[var(--raised)]"
-                style={{ color: 'var(--accent)' }}
-              >
-                <UserPlus size={11} />
-                <span>Add</span>
-              </button>
-            </div>
-
-            {addingMember && (
-              <div
-                className="p-2 rounded-[var(--radius-sm)] flex flex-col gap-1.5 text-[11px]"
-                style={{ background: 'var(--surface)', border: '1px solid var(--accent)' }}
-              >
-                {candidates.length === 0 ? (
-                  <div style={{ color: 'var(--muted)' }}>No available candidates.</div>
-                ) : (
-                  <>
-                    <select
-                      value={candIdx}
-                      onChange={(e) => {
-                        const i = Number(e.target.value)
-                        setCandIdx(i)
-                        setMemberAlias(candidates[i]?.suggestedAlias || '')
-                      }}
-                      className="h-6 px-1 rounded outline-none"
-                      style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
-                    >
-                      {candidates.map((c, i) => (
-                        <option key={i} value={i}>
-                          {c.displayName} ({c.kind === 'running_pane' ? 'pane' : c.kind})
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      value={memberAlias}
-                      onChange={(e) => setMemberAlias(e.target.value)}
-                      placeholder="alias"
-                      className="h-6 px-1.5 rounded font-mono-code outline-none"
-                      style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
-                    />
-                    <input
-                      value={memberRole}
-                      onChange={(e) => setMemberRole(e.target.value)}
-                      placeholder="role (optional)"
-                      className="h-6 px-1.5 rounded outline-none"
-                      style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
-                    />
-                    {candidates[candIdx]?.kind !== 'running_pane' && (
-                      <select
-                        value={memberWT}
-                        onChange={(e) => setMemberWT(e.target.value as 'shared' | 'worktree')}
-                        className="h-6 px-1 rounded outline-none"
-                        style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
-                      >
-                        <option value="shared">shared checkout</option>
-                        <option value="worktree">isolated worktree</option>
-                      </select>
-                    )}
-                    {candidates[candIdx]?.agentId === 'codex' && candidates[candIdx]?.kind !== 'running_pane' && (
-                      <select
-                        value={memberPriv}
-                        onChange={(e) => setMemberPriv(e.target.value)}
-                        className="h-6 px-1 rounded outline-none"
-                        style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
-                      >
-                        <option value="full">codex: full</option>
-                        <option value="workspace-write">codex: workspace-write</option>
-                        <option value="read-only">codex: read-only</option>
-                        <option value="default">codex: default</option>
-                      </select>
-                    )}
-                  </>
-                )}
-                <div className="flex gap-1 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => void submitAddMember()}
-                    disabled={candidates.length === 0}
-                    className="flex-1 h-6 rounded font-semibold"
-                    style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
-                  >
-                    Add
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAddingMember(false)}
-                    className="h-6 px-2 rounded"
-                    style={{ background: 'var(--raised)' }}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {members.map((m) => (
-              <div
-                key={m.id}
-                onContextMenu={(e) => {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  openContextMenu(e.clientX, e.clientY, [
-                    { type: 'header', label: `@${m.alias}` },
-                    {
-                      id: 'gmb-mention',
-                      label: `Mention @${m.alias}`,
-                      icon: <MessageSquare size={13} />,
-                      onSelect: () => {
-                        setDraft((prev) => (prev ? `${prev} @${m.alias} ` : `@${m.alias} `))
-                        textareaRef.current?.focus()
-                      },
-                    },
-                    ...(m.paneUid && m.status !== 'offline'
-                      ? [{ id: 'gmb-focus', label: 'Focus Member Pane', icon: <ExternalLink size={13} />, onSelect: () => void focusPane(m.paneUid!) }]
-                      : []),
-                    {
-                      id: 'gmb-stop',
-                      label: 'Stop Dispatch',
-                      icon: <Square size={12} />,
-                      onSelect: () => void runSlashOrSend(`/stop @${m.alias}`),
-                    },
-                    {
-                      id: 'gmb-compact',
-                      label: 'Compact Session',
-                      icon: <RotateCcw size={13} />,
-                      onSelect: () => void runSlashOrSend(`/compact @${m.alias}`),
-                    },
-                    { type: 'separator' },
-                    {
-                      id: 'gmb-rem',
-                      label: `Remove @${m.alias}`,
-                      icon: <Trash2 size={13} />,
-                      danger: true,
-                      onSelect: async () => {
-                        const ok = await requestConfirm({
-                          title: `Remove @${m.alias} from group?`,
-                          confirmLabel: 'Remove',
-                          tone: 'danger',
-                        })
-                        if (!ok) return
-                        void callRPC(activeProjectId, 'mux.group', {
-                          op: 'group.remove_member',
-                          group: selectedGroupId,
-                          alias: m.alias,
-                        })
-                          .then(() => loadGroupState(selectedGroupId))
-                          .catch((err) => toast(err instanceof Error ? err.message : 'Remove failed', 'danger'))
-                      },
-                    },
-                  ])
+                onClick={() => {
+                  setTopicDraft(group.topic || '')
+                  setEditingTopic(true)
                 }}
-                className="p-2 rounded-[var(--radius-sm)] flex flex-col gap-1"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                title="Click to edit room topic"
+                className="hidden md:inline-flex items-center px-1.5 h-6 rounded text-[11.5px] truncate max-w-[240px] hover:bg-[var(--selection)] cursor-pointer"
+                style={{ color: group.topic ? 'var(--muted)' : 'var(--disabled)' }}
               >
-                <div className="flex items-center justify-between gap-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${m.status === 'working' ? 'dodo-pulse' : ''}`}
-                      style={{ background: memberStatusColor(m.status) }}
-                    />
-                    <span className="font-mono-code font-semibold text-[11.5px] truncate">@{m.alias}</span>
-                  </div>
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    {m.paneUid && m.status !== 'offline' && (
-                      <button
-                        type="button"
-                        title="Focus Member Pane"
-                        onClick={() => void focusPane(m.paneUid!)}
-                        className="p-0.5 rounded hover:bg-[var(--raised)]"
-                        style={{ color: 'var(--muted)' }}
-                      >
-                        <ExternalLink size={10} />
-                      </button>
-                    )}
-                    {m.status === 'offline' && (
-                      <button
-                        type="button"
-                        title="Reopen Member Pane"
-                        onClick={() => {
-                          void callRPC(activeProjectId, 'mux.group', {
-                            op: 'group.reopen_member',
-                            group: selectedGroupId,
-                            alias: m.alias,
-                          })
-                            .then(() => loadGroupState(selectedGroupId))
-                            .catch((err) => toast(err instanceof Error ? err.message : 'Reopen failed', 'danger'))
-                        }}
-                        className="p-0.5 rounded hover:bg-[var(--raised)]"
-                        style={{ color: 'var(--accent)' }}
-                      >
-                        <RotateCcw size={10} />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      title="Remove Member"
-                      onClick={async () => {
-                        const ok = await requestConfirm({
-                          title: `Remove @${m.alias} from group?`,
-                          confirmLabel: 'Remove',
-                          tone: 'danger',
-                        })
-                        if (!ok) return
-                        void callRPC(activeProjectId, 'mux.group', {
-                          op: 'group.remove_member',
-                          group: selectedGroupId,
-                          alias: m.alias,
-                        })
-                          .then(() => loadGroupState(selectedGroupId))
-                          .catch((err) => toast(err instanceof Error ? err.message : 'Remove failed', 'danger'))
-                      }}
-                      className="p-0.5 rounded hover:bg-[var(--raised)]"
-                      style={{ color: 'var(--danger)' }}
-                    >
-                      <Trash2 size={10} />
-                    </button>
-                  </div>
-                </div>
-                <div className="text-[10px] truncate" style={{ color: 'var(--muted)' }}>
-                  {m.displayName}{m.effectiveModel ? ` · ${m.effectiveModel}` : ''}{m.privilegeMode ? ` · ${m.privilegeMode}` : ''}
-                </div>
-                {m.role && (
-                  <div className="text-[10px] truncate italic" style={{ color: 'var(--disabled)' }}>{m.role}</div>
-                )}
-              </div>
-            ))}
-          </aside>
-          )
-          if (!membersOpen) return centerEl
-          return (
-            <ResizableSplit
-              storageKey="dodo-group-members-w"
-              defaultWidth={230}
-              minWidth={170}
-              maxWidth={360}
-              side="right"
-              primary={railEl}
-              secondary={centerEl}
-            />
-          )
-        })()}
+                {group.topic || 'Add topic…'}
+              </button>
+            )
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {dispatches.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void stopDispatches()}
+              className="h-6 px-2 rounded-full text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+              style={{ background: 'color-mix(in srgb, var(--danger) 16%, transparent)', color: 'var(--danger)' }}
+            >
+              <Loader2 size={10} className="animate-spin" />
+              <Square size={8.5} />
+              <span>Stop ({dispatches.length})</span>
+            </button>
+          )}
+
+          <div className="dodo-segmented">
+            <button
+              type="button"
+              onClick={() => setGlobalLayout('stack')}
+              className={`dodo-segmented-item cursor-pointer ${globalLayout === 'stack' ? 'dodo-segmented-active' : ''}`}
+              title="Stack rounds vertically"
+            >
+              <Rows2 size={10.5} />
+              <span className="hidden sm:inline">Stack</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setGlobalLayout('matrix')}
+              className={`dodo-segmented-item cursor-pointer ${globalLayout === 'matrix' ? 'dodo-segmented-active' : ''}`}
+              title="Compare all rounds side-by-side"
+            >
+              <Columns2 size={10.5} />
+              <span className="hidden sm:inline">Compare</span>
+            </button>
+          </div>
+
+          {decisions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setInspectorOpen(true)
+                setInspectorTab('decisions')
+              }}
+              title="Open Pinned Decisions"
+              className="h-6 px-2 rounded-full text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+              style={{
+                background: 'color-mix(in srgb, var(--accent) 14%, transparent)',
+                color: 'var(--accent)',
+              }}
+            >
+              <Pin size={10} />
+              <span className="tabular-nums">{decisions.length}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen((v) => !v)
+              if (searchOpen) setSearchResults(null)
+            }}
+            title="Search Group"
+            className="h-6 w-6 flex items-center justify-center rounded-[6px] hover:bg-[var(--selection)] cursor-pointer"
+            style={{ color: searchOpen ? 'var(--accent)' : 'var(--muted)' }}
+          >
+            <Search size={12} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setInspectorOpen((v) => !v)}
+            title="Toggle Room Inspector"
+            className="h-6 px-1.5 rounded-[6px] inline-flex items-center gap-1 text-[10.5px] hover:bg-[var(--selection)] cursor-pointer"
+            style={{ color: inspectorOpen ? 'var(--accent)' : 'var(--muted)' }}
+          >
+            <Users size={12} />
+            <span className="tabular-nums">{members.length}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Content + Inspector */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {inspectorOpen ? (
+          <ResizableSplit
+            storageKey="dodo-group-inspector-w"
+            defaultWidth={270}
+            minWidth={210}
+            maxWidth={400}
+            side="right"
+            primary={inspectorEl}
+            secondary={centerEl}
+          />
+        ) : (
+          centerEl
+        )}
       </div>
     </div>
   )

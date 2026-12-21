@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -21,6 +22,7 @@ import {
   ListChecks,
   Maximize2,
   MessageSquarePlus,
+  Minus,
   Pencil,
   Play,
   Plus,
@@ -38,6 +40,7 @@ import {
 import { callRPC } from '../../api/client'
 import { openExternalURL, revealInFinder } from '../../api/desktop'
 import type {
+  GroupResponseDTO,
   GUIDiffFileDTO,
   GUIDiffSnapshotResponse,
   GUIFilesTreeResponse,
@@ -46,6 +49,7 @@ import type {
 } from '../../api/types'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { isIMEComposing } from '../../utils/ime'
+import { splitFilePath, statusBadge } from '../panes/diff/diffUtils'
 import type { ContextMenuItem } from '../shared/ContextMenu'
 import { FileTypeIcon } from '../shared/FileTypeIcon'
 
@@ -214,18 +218,28 @@ export const Sidebar: React.FC = () => {
   // Sidebar Files Explorer state
   const [fileTree, setFileTree] = useState<GUIFilesTreeResponse | null>(null)
   const [loadingFiles, setLoadingFiles] = useState(false)
+  const filesReqSeqRef = useRef(0)
 
   // Sidebar Changes (Diff) state
   const [diffSnap, setDiffSnap] = useState<GUIDiffSnapshotResponse | null>(null)
   const [loadingDiff, setLoadingDiff] = useState(false)
+  const changesReqSeqRef = useRef(0)
 
   const activeWS = snapshot?.workspaces.find((w) => w.active) || snapshot?.workspaces[0]
   const activeWSID = activeWS?.id
   const activeWSRoot = activeWS?.root
 
+  useEffect(() => {
+    filesReqSeqRef.current++
+    changesReqSeqRef.current++
+    setFileTree(null)
+    setDiffSnap(null)
+  }, [activeWSID])
+
   const loadFiles = useCallback(
     async (opts?: { togglePath?: string; refresh?: boolean; filterText?: string }) => {
       if (!activeProjectId || !activeWSID) return
+      const seq = ++filesReqSeqRef.current
       setLoadingFiles(true)
       try {
         const res = await callRPC<GUIFilesTreeResponse>(activeProjectId, 'gui.files.tree', {
@@ -234,11 +248,12 @@ export const Sidebar: React.FC = () => {
           togglePath: opts?.togglePath,
           refresh: opts?.refresh,
         })
+        if (seq !== filesReqSeqRef.current) return
         setFileTree({ ...res, rows: res.rows || [] })
       } catch {
         // workspace may be closing
       } finally {
-        setLoadingFiles(false)
+        if (seq === filesReqSeqRef.current) setLoadingFiles(false)
       }
     },
     [activeProjectId, activeWSID, panelFilter, sidebarMode],
@@ -247,17 +262,19 @@ export const Sidebar: React.FC = () => {
   const loadChanges = useCallback(
     async (refresh = false) => {
       if (!activeProjectId || !activeWSID) return
+      const seq = ++changesReqSeqRef.current
       setLoadingDiff(true)
       try {
         const res = await callRPC<GUIDiffSnapshotResponse>(activeProjectId, 'gui.diff.snapshot', {
           workspaceId: activeWSID,
           refresh,
         })
-        setDiffSnap({ ...res, files: res.files || [], issues: res.issues || [] })
+        if (seq !== changesReqSeqRef.current) return
+        setDiffSnap({ ...res, files: res.files || [], issues: res.issues || [], gitFiles: res.gitFiles || [] })
       } catch {
         // ignore transient errors
       } finally {
-        setLoadingDiff(false)
+        if (seq === changesReqSeqRef.current) setLoadingDiff(false)
       }
     },
     [activeProjectId, activeWSID],
@@ -342,13 +359,6 @@ export const Sidebar: React.FC = () => {
     )
   }, [snapshot?.workspaces, sidebarMode, panelFilter])
 
-  const filteredDiffFiles = useMemo(() => {
-    const list = diffSnap?.files || []
-    const q = sidebarMode === 'changes' ? panelFilter.trim().toLowerCase() : ''
-    if (!q) return list
-    return list.filter((f) => f.relPath.toLowerCase().includes(q))
-  }, [diffSnap?.files, sidebarMode, panelFilter])
-
   if (zenMode) return null
 
   const startResize = (e: React.PointerEvent) => {
@@ -394,11 +404,26 @@ export const Sidebar: React.FC = () => {
         absPath: opts?.absPath,
         expectedRev: opts?.expectedRev,
       })
-      setDiffSnap({ ...res, files: res.files || [], issues: res.issues || [] })
+      setDiffSnap({ ...res, files: res.files || [], issues: res.issues || [], gitFiles: res.gitFiles || [] })
       await refreshSnapshot()
       toast(op === 'accept_all' ? 'Accepted all changes' : `${op.replace('_', ' ')} complete`, 'success')
     } catch (err) {
       toast(err instanceof Error ? err.message : `Diff ${op} failed`, 'danger')
+    }
+  }
+
+  const runSidebarGitStageOp = async (op: 'stage_file' | 'unstage_file', path: string, oldPath?: string) => {
+    if (!activeProjectId || !activeWS) return
+    try {
+      await callRPC(activeProjectId, 'gui.git', {
+        workspaceId: activeWS.id,
+        op,
+        path,
+        oldPath,
+      })
+      await Promise.all([loadChanges(false), refreshSnapshot()])
+    } catch (err) {
+      toast(err instanceof Error ? err.message : `Git ${op} failed`, 'danger')
     }
   }
 
@@ -1260,83 +1285,202 @@ export const Sidebar: React.FC = () => {
               </div>
             )}
 
-            {sidebarMode === 'changes' && (
-              <div className="flex flex-col gap-1.5">
-                {diffSnap?.branch && (
-                  <div className="px-2 py-1 rounded-[7px] flex items-center justify-between text-[11px] font-mono-code" style={{ background: 'var(--sidebar-surface)', color: 'var(--sidebar-muted)' }}>
-                    <span className="inline-flex items-center gap-1 truncate">
-                      <GitBranch size={11} style={{ color: 'var(--sidebar-accent)' }} />
-                      <span className="truncate">{diffSnap.branch}</span>
-                    </span>
-                    <span className="shrink-0">
-                      {diffSnap.ahead ? <span style={{ color: 'var(--success)' }}>↑{diffSnap.ahead} </span> : null}
-                      {diffSnap.behind ? <span style={{ color: 'var(--warning)' }}>↓{diffSnap.behind}</span> : null}
-                    </span>
-                  </div>
-                )}
-
-                {filteredDiffFiles.length === 0 ? (
-                  <div className="p-3 text-[12px]" style={{ color: 'var(--sidebar-muted)' }}>
-                    {loadingDiff ? 'Checking diff...' : 'Working tree clean.'}
-                  </div>
-                ) : (
-                  <>
-                    <div className="flex items-center gap-1 px-0.5">
-                      <button
-                        type="button"
-                        onClick={() => void runSidebarDiffOp('accept_all')}
-                        className="flex-1 h-6 rounded-[6px] text-[10.5px] font-semibold"
-                        style={{ background: 'color-mix(in srgb, var(--success) 20%, transparent)', color: 'var(--success)' }}
-                      >
-                        Accept All ({filteredDiffFiles.length})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void togglePaneKind('diff')}
-                        className="h-6 px-2 rounded-[6px] text-[10.5px] font-medium hover:bg-[var(--sidebar-active)]"
-                        style={{ background: 'var(--sidebar-surface)', color: 'var(--sidebar-fg)' }}
-                      >
-                        Review
-                      </button>
+            {sidebarMode === 'changes' && (() => {
+              const currentSnap = diffSnap && diffSnap.workspaceId === activeWSID ? diffSnap : null
+              const q = panelFilter.trim().toLowerCase()
+              const wsReviewFiles = currentSnap?.files || []
+              const filteredWsReview = q ? wsReviewFiles.filter((f) => f.relPath.toLowerCase().includes(q)) : wsReviewFiles
+              const gitFiles = (currentSnap?.gitFiles || []).filter((f) => !q || f.path.toLowerCase().includes(q))
+              const reviewSet = new Set(wsReviewFiles.map((f) => f.relPath))
+              const stagedGitFiles = gitFiles.filter((f) => f.staged)
+              const unstagedOnlyGitFiles = gitFiles.filter((f) => (f.unstaged || f.untracked || f.conflicted) && !reviewSet.has(f.path))
+              const hasAny = filteredWsReview.length > 0 || stagedGitFiles.length > 0 || unstagedOnlyGitFiles.length > 0
+              return (
+                <div className="flex flex-col gap-1.5">
+                  {currentSnap?.branch && (
+                    <div className="px-2 py-1 rounded-[7px] flex items-center justify-between text-[11px] font-mono-code" style={{ background: 'var(--sidebar-surface)', color: 'var(--sidebar-muted)' }}>
+                      <span className="inline-flex items-center gap-1 truncate">
+                        <GitBranch size={11} style={{ color: 'var(--sidebar-accent)' }} />
+                        <span className="truncate">{currentSnap.branch}</span>
+                      </span>
+                      <span className="shrink-0">
+                        {currentSnap.ahead ? <span style={{ color: 'var(--success)' }}>↑{currentSnap.ahead} </span> : null}
+                        {currentSnap.behind ? <span style={{ color: 'var(--warning)' }}>↓{currentSnap.behind}</span> : null}
+                      </span>
                     </div>
+                  )}
 
-                    <div className="flex flex-col gap-0.5">
-                      {filteredDiffFiles.map((f) => {
-                        const badge = !f.baseExists ? 'A' : !f.currExists ? 'D' : 'M'
-                        const badgeColor = badge === 'A' ? 'var(--success)' : badge === 'D' ? 'var(--danger)' : 'var(--warning)'
-                        return (
+                  {!hasAny ? (
+                    <div className="p-3 text-[12px]" style={{ color: 'var(--sidebar-muted)' }}>
+                      {loadingDiff || !currentSnap ? 'Checking diff...' : 'Working tree clean.'}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-1 px-0.5">
+                        {!q && wsReviewFiles.length > 0 && (
                           <button
-                            key={f.absPath}
                             type="button"
-                            onClick={() => void openDiffFile(f.absPath)}
-                            onContextMenu={(e) => openDiffRowMenu(e, f)}
-                            className="w-full px-2 py-1.5 rounded-[7px] text-left flex items-center justify-between gap-2 hover:bg-[var(--sidebar-active)] transition-colors"
-                            title="Click to open diff · Right-click for actions"
+                            onClick={() => void runSidebarDiffOp('accept_all')}
+                            className="flex-1 h-6 rounded-[6px] text-[10.5px] font-semibold cursor-pointer"
+                            style={{ background: 'color-mix(in srgb, var(--success) 20%, transparent)', color: 'var(--success)' }}
                           >
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="font-mono-code text-[10px] font-bold shrink-0 w-3 text-center" style={{ color: badgeColor }}>
-                                {badge}
-                              </span>
-                              <FileTypeIcon name={f.relPath} size={12} />
-                              <span className="font-mono-code text-[11.5px] truncate" style={{ color: 'var(--sidebar-fg)' }}>
-                                {f.relPath}
-                              </span>
-                            </div>
-                            <span className="inline-flex items-center gap-1.5 shrink-0">
-                              {renderDiffBars(f.added, f.removed)}
-                              <span className="text-[10px] font-mono-code tabular-nums">
-                                <span style={{ color: 'var(--success)' }}>+{f.added}</span>{' '}
-                                <span style={{ color: 'var(--danger)' }}>-{f.removed}</span>
-                              </span>
-                            </span>
+                            Accept All ({wsReviewFiles.length})
                           </button>
-                        )
-                      })}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void focusOrOpenPaneKind('diff')}
+                          className={`${!q && wsReviewFiles.length > 0 ? '' : 'flex-1 '}h-6 px-2.5 rounded-[6px] text-[10.5px] font-medium hover:bg-[var(--sidebar-active)] cursor-pointer`}
+                          style={{ background: 'var(--sidebar-surface)', color: 'var(--sidebar-fg)' }}
+                        >
+                          Open Workbench
+                        </button>
+                      </div>
+
+                      {filteredWsReview.length > 0 && (
+                        <div className="flex flex-col gap-0.5">
+                          <div className="px-2 pt-0.5 text-[9.5px] uppercase tracking-wider font-semibold" style={{ color: 'var(--sidebar-muted)' }}>
+                            Pending Review ({filteredWsReview.length})
+                          </div>
+                          {filteredWsReview.map((f) => {
+                            const badge = statusBadge({ baseExists: f.baseExists, currExists: f.currExists })
+                            const { dir, name } = splitFilePath(f.relPath)
+                            const isStagedOnly = Boolean(f.gitStaged && !f.gitUnstaged)
+                            return (
+                              <div
+                                key={f.absPath}
+                                onClick={() => void openDiffFile(f.absPath)}
+                                onContextMenu={(e) => openDiffRowMenu(e, f)}
+                                className="group/srow w-full px-2 py-1.5 rounded-[7px] text-left flex items-center justify-between gap-1.5 hover:bg-[var(--sidebar-active)] transition-colors cursor-pointer"
+                                title={f.relPath}
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-mono-code text-[10px] font-bold shrink-0 w-3 text-center" style={{ color: badge.color }}>
+                                    {badge.letter}
+                                  </span>
+                                  <FileTypeIcon name={name} size={12} />
+                                  <span className="font-mono-code text-[11.5px] truncate" style={{ color: 'var(--sidebar-fg)' }}>
+                                    {dir ? <span style={{ color: 'var(--sidebar-muted)' }}>{dir}/</span> : null}
+                                    {name}
+                                  </span>
+                                </div>
+                                <span className="inline-flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      void runSidebarGitStageOp(isStagedOnly ? 'unstage_file' : 'stage_file', f.relPath)
+                                    }}
+                                    title={isStagedOnly ? 'Unstage' : 'Stage'}
+                                    className="opacity-0 group-hover/srow:opacity-100 h-4 w-4 rounded flex items-center justify-center hover:bg-[var(--rail-bg)] cursor-pointer"
+                                    style={{ color: isStagedOnly ? 'var(--warning)' : 'var(--sidebar-accent)' }}
+                                  >
+                                    {isStagedOnly ? <Minus size={10} /> : <Plus size={10} />}
+                                  </button>
+                                  <span className="group-hover/srow:hidden inline-flex items-center gap-1.5">
+                                    {renderDiffBars(f.added, f.removed)}
+                                    <span className="text-[10px] font-mono-code tabular-nums">
+                                      <span style={{ color: 'var(--success)' }}>+{f.added}</span>{' '}
+                                      <span style={{ color: 'var(--danger)' }}>-{f.removed}</span>
+                                    </span>
+                                  </span>
+                                </span>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+
+                      {stagedGitFiles.length > 0 && (
+                        <div className="flex flex-col gap-0.5 pt-1">
+                          <div className="px-2 text-[9.5px] uppercase tracking-wider font-semibold" style={{ color: 'var(--success)' }}>
+                            Staged ({stagedGitFiles.length})
+                          </div>
+                          {stagedGitFiles.map((gf) => {
+                            const badge = statusBadge(gf)
+                            const { dir, name } = splitFilePath(gf.path)
+                            return (
+                              <div
+                                key={`st:${gf.path}`}
+                                onClick={() => void focusOrOpenPaneKind('diff')}
+                                className="group/srow w-full px-2 py-1 rounded-[7px] flex items-center justify-between gap-1.5 hover:bg-[var(--sidebar-active)] cursor-pointer"
+                                title={gf.path}
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-mono-code text-[10px] font-bold shrink-0 w-3 text-center" style={{ color: badge.color }}>
+                                    {badge.letter}
+                                  </span>
+                                  <FileTypeIcon name={name} size={12} />
+                                  <span className="font-mono-code text-[11px] truncate" style={{ color: 'var(--sidebar-fg)' }}>
+                                    {dir ? <span style={{ color: 'var(--sidebar-muted)' }}>{dir}/</span> : null}
+                                    {name}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    void runSidebarGitStageOp('unstage_file', gf.path, gf.oldPath)
+                                  }}
+                                  title="Unstage"
+                                  className="opacity-0 group-hover/srow:opacity-100 h-4 w-4 rounded flex items-center justify-center hover:bg-[var(--rail-bg)] cursor-pointer shrink-0"
+                                  style={{ color: 'var(--warning)' }}
+                                >
+                                  <Minus size={10} />
+                                </button>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+
+                      {unstagedOnlyGitFiles.length > 0 && (
+                        <div className="flex flex-col gap-0.5 pt-1">
+                          <div className="px-2 text-[9.5px] uppercase tracking-wider font-semibold" style={{ color: 'var(--sidebar-accent)' }}>
+                            Unstaged Changes ({unstagedOnlyGitFiles.length})
+                          </div>
+                          {unstagedOnlyGitFiles.map((gf) => {
+                            const badge = statusBadge(gf)
+                            const { dir, name } = splitFilePath(gf.path)
+                            return (
+                              <div
+                                key={`un:${gf.path}`}
+                                onClick={() => void focusOrOpenPaneKind('diff')}
+                                className="group/srow w-full px-2 py-1 rounded-[7px] flex items-center justify-between gap-1.5 hover:bg-[var(--sidebar-active)] cursor-pointer"
+                                title={gf.path}
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-mono-code text-[10px] font-bold shrink-0 w-3 text-center" style={{ color: badge.color }}>
+                                    {badge.letter}
+                                  </span>
+                                  <FileTypeIcon name={name} size={12} />
+                                  <span className="font-mono-code text-[11px] truncate" style={{ color: 'var(--sidebar-fg)' }}>
+                                    {dir ? <span style={{ color: 'var(--sidebar-muted)' }}>{dir}/</span> : null}
+                                    {name}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    void runSidebarGitStageOp('stage_file', gf.path, gf.oldPath)
+                                  }}
+                                  title="Stage"
+                                  className="opacity-0 group-hover/srow:opacity-100 h-4 w-4 rounded flex items-center justify-center hover:bg-[var(--rail-bg)] cursor-pointer shrink-0"
+                                  style={{ color: 'var(--sidebar-accent)' }}
+                                >
+                                  <Plus size={10} />
+                                </button>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )
+            })()}
 
             {sidebarMode === 'groups' && (
               <div className="flex flex-col gap-1.5">
@@ -1377,14 +1521,63 @@ export const Sidebar: React.FC = () => {
                           { type: 'header', label: `#${g.name}` },
                           { id: 'g-open', label: 'Open Group Room', icon: <Users size={13} />, onSelect: () => void openGroupInPane(g.id) },
                           {
+                            id: 'g-export',
+                            label: 'Export Markdown',
+                            icon: <Download size={13} />,
+                            onSelect: () => {
+                              void callRPC<GroupResponseDTO>(activeProjectId, 'mux.group', {
+                                op: 'group.export',
+                                group: g.id,
+                              })
+                                .then(async (res) => {
+                                  if (!res.markdown) {
+                                    toast('Nothing to export', 'info')
+                                    return
+                                  }
+                                  if (!navigator.clipboard?.writeText) {
+                                    toast('Clipboard API unavailable', 'warning')
+                                    return
+                                  }
+                                  await navigator.clipboard.writeText(res.markdown)
+                                  toast(`Exported #${g.name} to clipboard`, 'success')
+                                })
+                                .catch((err) => toast(err instanceof Error ? err.message : 'Export failed', 'danger'))
+                            },
+                          },
+                          {
                             id: 'g-arch',
                             label: g.archived ? 'Unarchive Group' : 'Archive Group',
-                            icon: <Trash2 size={13} />,
+                            icon: <Users size={13} />,
                             onSelect: () => {
                               void callRPC(activeProjectId, 'mux.group', {
                                 op: g.archived ? 'group.unarchive' : 'group.archive',
                                 group: g.id,
                               }).then(() => refreshGroups())
+                            },
+                          },
+                          { type: 'separator' },
+                          {
+                            id: 'g-del',
+                            label: 'Delete Group',
+                            icon: <Trash2 size={13} />,
+                            danger: true,
+                            onSelect: async () => {
+                              const ok = await requestConfirm({
+                                title: `Delete group #${g.name}?`,
+                                description: 'This permanently deletes the room history and stops active dispatches.',
+                                confirmLabel: 'Delete Group',
+                                tone: 'danger',
+                              })
+                              if (!ok) return
+                              void callRPC(activeProjectId, 'mux.group', {
+                                op: 'group.delete',
+                                group: g.id,
+                              })
+                                .then(() => {
+                                  void refreshGroups()
+                                  toast(`Deleted #${g.name}`, 'info')
+                                })
+                                .catch((err) => toast(err instanceof Error ? err.message : 'Delete failed', 'danger'))
                             },
                           },
                         ])

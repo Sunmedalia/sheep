@@ -474,20 +474,60 @@ type GUIDiffFileDTO struct {
 	Added            int              `json:"added"`
 	Removed          int              `json:"removed"`
 	CanUndo          bool             `json:"canUndo,omitempty"`
+	GitStaged        bool             `json:"gitStaged,omitempty"`
+	GitUnstaged      bool             `json:"gitUnstaged,omitempty"`
+	GitUntracked     bool             `json:"gitUntracked,omitempty"`
+	GitConflicted    bool             `json:"gitConflicted,omitempty"`
+	GitIndex         string           `json:"gitIndex,omitempty"`
+	GitWorktree      string           `json:"gitWorktree,omitempty"`
 	Hunks            []GUIDiffHunkDTO `json:"hunks"`
 }
 
+type GUIGitStatusFileDTO struct {
+	Path       string `json:"path"`
+	OldPath    string `json:"oldPath,omitempty"`
+	Index      string `json:"index,omitempty"`
+	Worktree   string `json:"worktree,omitempty"`
+	Staged     bool   `json:"staged,omitempty"`
+	Unstaged   bool   `json:"unstaged,omitempty"`
+	Untracked  bool   `json:"untracked,omitempty"`
+	Conflicted bool   `json:"conflicted,omitempty"`
+}
+
+type GUIGitCommitFileDTO struct {
+	Path    string `json:"path"`
+	OldPath string `json:"oldPath,omitempty"`
+	Status  string `json:"status"`
+}
+
+type GUIGitCommitDiffDTO struct {
+	Hash     string           `json:"hash,omitempty"`
+	Path     string           `json:"path"`
+	OldPath  string           `json:"oldPath,omitempty"`
+	Status   string           `json:"status,omitempty"`
+	OldLabel string           `json:"oldLabel,omitempty"`
+	NewLabel string           `json:"newLabel,omitempty"`
+	Binary   bool             `json:"binary,omitempty"`
+	TooLarge bool             `json:"tooLarge,omitempty"`
+	Added    int              `json:"added"`
+	Removed  int              `json:"removed"`
+	Hunks    []GUIDiffHunkDTO `json:"hunks"`
+}
+
 type GUIDiffSnapshotResponse struct {
-	WorkspaceID int               `json:"workspaceId"`
-	Root        string            `json:"root"`
-	Branch      string            `json:"branch,omitempty"`
-	Ahead       int               `json:"ahead,omitempty"`
-	Behind      int               `json:"behind,omitempty"`
-	Detached    bool              `json:"detached,omitempty"`
-	Reloading   bool              `json:"reloading,omitempty"`
-	Summary     GUIDiffSummaryDTO `json:"summary"`
-	Issues      []GUIDiffIssueDTO `json:"issues"`
-	Files       []GUIDiffFileDTO  `json:"files"`
+	WorkspaceID     int                   `json:"workspaceId"`
+	Root            string                `json:"root"`
+	Branch          string                `json:"branch,omitempty"`
+	Upstream        string                `json:"upstream,omitempty"`
+	Ahead           int                   `json:"ahead,omitempty"`
+	Behind          int                   `json:"behind,omitempty"`
+	Detached        bool                  `json:"detached,omitempty"`
+	Reloading       bool                  `json:"reloading,omitempty"`
+	MergeInProgress bool                  `json:"mergeInProgress,omitempty"`
+	Summary         GUIDiffSummaryDTO     `json:"summary"`
+	Issues          []GUIDiffIssueDTO     `json:"issues"`
+	Files           []GUIDiffFileDTO      `json:"files"`
+	GitFiles        []GUIGitStatusFileDTO `json:"gitFiles"`
 }
 
 type GUIDiffActionRequest struct {
@@ -500,9 +540,22 @@ type GUIDiffActionRequest struct {
 
 type GUIGitRequest struct {
 	WorkspaceID int    `json:"workspaceId,omitempty"`
-	Op          string `json:"op"` // "branches"|"switch_branch"|"log"
+	Op          string `json:"op"` // "branches"|"switch_branch"|"log"|"status"|"stage_file"|"unstage_file"|"stage_all"|"unstage_all"|"commit"|"create_branch"|"delete_branch"|"merge_branch"|"abort_merge"|"fetch"|"pull"|"push"|"commit_diff"|"file_diff"
 	Branch      string `json:"branch,omitempty"`
 	Limit       int    `json:"limit,omitempty"`
+	Hash        string `json:"hash,omitempty"`
+	Path        string `json:"path,omitempty"`
+	OldPath     string `json:"oldPath,omitempty"`
+	Status      string `json:"status,omitempty"`
+	From        string `json:"from,omitempty"`
+	Ref         string `json:"ref,omitempty"`
+	Message     string `json:"message,omitempty"`
+	Amend       bool   `json:"amend,omitempty"`
+	StageAll    bool   `json:"stageAll,omitempty"`
+	SwitchTo    bool   `json:"switchTo,omitempty"`
+	Track       bool   `json:"track,omitempty"`
+	SetUpstream bool   `json:"setUpstream,omitempty"`
+	Staged      bool   `json:"staged,omitempty"`
 }
 
 type GUIGitBranchDTO struct {
@@ -517,20 +570,28 @@ type GUIGitBranchDTO struct {
 }
 
 type GUIGitCommitDTO struct {
-	Hash    string `json:"hash"`
-	Short   string `json:"short"`
-	Author  string `json:"author,omitempty"`
-	Age     string `json:"age,omitempty"`
-	Date    string `json:"date,omitempty"`
-	Refs    string `json:"refs,omitempty"`
-	Subject string `json:"subject"`
+	Hash    string                `json:"hash"`
+	Short   string                `json:"short"`
+	Author  string                `json:"author,omitempty"`
+	Age     string                `json:"age,omitempty"`
+	Date    string                `json:"date,omitempty"`
+	Refs    string                `json:"refs,omitempty"`
+	Subject string                `json:"subject"`
+	Files   []GUIGitCommitFileDTO `json:"files"`
 }
 
 type GUIGitResponse struct {
-	OK       bool              `json:"ok"`
-	Branch   string            `json:"branch,omitempty"`
-	Branches []GUIGitBranchDTO `json:"branches"`
-	Commits  []GUIGitCommitDTO `json:"commits"`
+	OK              bool                  `json:"ok"`
+	Branch          string                `json:"branch,omitempty"`
+	Upstream        string                `json:"upstream,omitempty"`
+	Ahead           int                   `json:"ahead,omitempty"`
+	Behind          int                   `json:"behind,omitempty"`
+	MergeInProgress bool                  `json:"mergeInProgress,omitempty"`
+	Output          string                `json:"output,omitempty"`
+	Branches        []GUIGitBranchDTO     `json:"branches"`
+	Commits         []GUIGitCommitDTO     `json:"commits"`
+	GitFiles        []GUIGitStatusFileDTO `json:"gitFiles"`
+	CommitDiff      *GUIGitCommitDiffDTO  `json:"commitDiff,omitempty"`
 }
 
 // --- Phase 2: Files Viewer & Quick Open DTOs ---
